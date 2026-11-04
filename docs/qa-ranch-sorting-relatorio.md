@@ -50,11 +50,44 @@ Baseline: `react-app-rewired test` → 3 suítes passam; `App.test.js` e `RootRo
 
 Ranking bois↓/tempo↑; SAT normalizado; melhor passada por dupla; final em ordem inversa; saneamento do corte (0, negativo, NaN, decimal, > nº de duplas); 2D disputa as duas finais; Aberta+Aberta único par inválido; grupos 1D/2D e Principiante+Principiante; sorteio com 6 seeds (todos com N passadas, sem pares repetidos, sem Aberta+Aberta, ids únicos, `passNumber` sequencial, reprodutível); N ímpar com passada extra e aviso; erros de passadas > N-1 e < 2 competidores.
 
+## Status das correções (rodada 2)
+
+Legenda: ✅ corrigido, com teste de regressão · 🟡 mitigado (o app sinaliza; a regra é do regulamento) · ⏸ pendente (decisão ou fora do escopo)
+
+| ID | Status | O que mudou |
+|----|--------|-------------|
+| A-01 | ✅ | `generateUniqueDuos` exige um nº inteiro de passadas; o Dashboard trunca o valor (`sanitizeNumRounds`). |
+| A-02 | ✅ | Autosave: uma gravação que falha volta para a fila e é re-tentada a cada 5 s; o cabeçalho mostra "⚠ Sem conexão — tentando salvar"; trocar de prova, desmontar a tela ou fechar a aba força a gravação (a aba pede confirmação); a confirmação de inscrição grava o pendente antes da transação. |
+| A-03 | ✅ | A Final tem correção (✎) e exclusão de passada; a Qualificatória ganhou exclusão (🗑). |
+| A-04 | ✅ | A edição tem a caixa "SAT"; desmarcar converte em passada normal (`updateQualifierResult(..., isSAT)`). |
+| A-05 | ✅ | `utils/importDuos.ts`, usado por Excel e PDF: grupo normalizado (`1d`, `D2`, `Dupla 2D`), id estável por par, sem duplicar pares, grupo derivado das categorias quando os dois competidores já existem, linhas ruins ignoradas com aviso; importar fica bloqueado se já houver passadas e pede confirmação antes de substituir. |
+| A-06 | ✅ | Editar um competidor atualiza o label e o grupo das duplas dele; mudar a categoria ou excluir é bloqueado se ele já tem passadas; o nome duplicado é validado na edição. |
+| M-01 | 🟡 | O app não sorteia o vencedor de um empate: os empates na Qualificatória (linha de corte) e na Final aparecem com a marca EMPATE e um aviso. |
+| M-02 | ✅ | O tempo máximo é um campo da prova (padrão 60 s, faixa 10–120 s; provas antigas ficam com 90 s). Tempo arredondado a centésimos, aceita vírgula. |
+| M-03 | ✅ | Com 0 bois o tempo não desempata (`compareByScore`). |
+| M-04 | ✅ | Com Abertas demais, o sorteio gera o máximo de duplas possível e avisa; se forem só Abertas, a mensagem explica o motivo. |
+| M-05 | 🟡 | A Final avisa quando o mesmo competidor está em 2+ duplas finalistas (`findRiderConflicts`). |
+| M-06 | ✅ | A Qualificatória fica somente leitura quando a prova está na Final; a 1ª passada lançada muda o status de `draft` para `qualifier` (isso fecha as inscrições pelo portal). |
+| M-07 | ✅ | "Finalizar" fica desabilitado enquanto houver passadas da final pendentes (`pendingFinalPasses`) e pede confirmação. |
+| M-08 | ✅ | Sorteio: id repetido dá erro e nome repetido gera aviso; os imports comparam nomes normalizados; a confirmação de inscrição recusa um nome que já existe com outra categoria. |
+| M-09 | ⏸ | A regra da classificação final (só a passada da final ou média Qualif+Final) depende de decisão do organizador. |
+| M-10 | ✅ | `parseCategory` reconhece sufixos e acentos e devolve `null` quando não reconhece; a importação de competidores avisa e marca a categoria desconhecida. |
+| B-01 | ✅ | `normalizeName` preserva letras Unicode. |
+| B-02 | ✅ | `parsePassTime` arredonda o tempo a centésimos. |
+| B-03 | ⏸ | Passadas diferentes por competidor: decisão de design. |
+| B-04 | ✅ | `utils/uuid.newId()` cobre a falta de `randomUUID` (acesso por HTTP). |
+| B-05 | ⏸ | As regras do Firestore afetam produção e o portal; pedem uma revisão dedicada. |
+| B-06 | ⏸ | Last-write-wins entre dispositivos e documento único: mudança de arquitetura. |
+| B-07 | ✅ | Ver A-05. |
+| B-08 | ✅ | A tela legada formata o tempo e mostra SAT; a SAT também passa a aparecer no Excel e no portal do competidor. |
+
+Testes: `src/qa/qa-ranch-sorting.test.js` (lógica), `src/qa/qa-screens.test.jsx` (telas Qualificatória, Final e Resultados com o `ResultsProvider` real), `src/hooks/useDebouncedFirestoreSave.test.js` (autosave). `App.test.js` e `Qualifiers/index.test.jsx` já falhavam antes desta rodada (sem `.env` do Firebase; teste de carga desatualizado sem `AuthProvider`; ESM do `pdfjs`).
+
 ## Como rodar
 
 ```bash
-CI=true npx react-app-rewired test --watchAll=false src/qa
+CI=true npx react-app-rewired test --watchAll=false src/qa src/hooks src/core
 ```
 
-Testes `[BUG …]` passam **enquanto o defeito existir** e ficam vermelhos quando for corrigido (aí converter para `it`).
+Cada achado corrigido tem teste de regressão identificado pelo ID (ex.: `[P-04]`).
 Não coberto (precisa de navegador/Firebase emulado): telas, autosave, regras do Firestore, exportações PNG/Excel, importação de PDF.

@@ -19,7 +19,7 @@ const steps = [
 
 export function CompetitionLayout() {
   const { id } = useParams<{ id: string }>();
-  const { competition, loadCompetition, isSaving } = useCompetition();
+  const { competition, loadCompetition, isSaving, saveError } = useCompetition();
   const { initializeFromCompetition } = useResults();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -151,7 +151,12 @@ export function CompetitionLayout() {
             <span>Salvando...</span>
           </div>
         )}
-        {!isSaving && !isFinished && (
+        {saveError && !isSaving && (
+          <span className="text-hay-300 text-xs font-semibold" role="alert" title="Os dados continuam no aparelho e serão enviados automaticamente quando a conexão voltar. Não feche a aba.">
+            ⚠ Sem conexão — tentando salvar
+          </span>
+        )}
+        {!isSaving && !saveError && !isFinished && (
           <span className="text-saddle-300 text-xs hidden sm:block">✓ Salvo</span>
         )}
       </header>

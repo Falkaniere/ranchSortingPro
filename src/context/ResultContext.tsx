@@ -8,6 +8,7 @@ import {
   FinalsSelection,
   FinalAggregationEntry,
 } from 'core/logic/finals';
+import { newId } from 'utils/uuid';
 
 interface ResultsContextValue {
   /** Resultados de qualificatória (somente stage === "Qualifier") */
@@ -36,13 +37,32 @@ interface ResultsContextValue {
     calledCattle?: number
   ) => void;
 
-  /** Atualiza resultado existente da qualificatória */
+  /**
+   * Atualiza resultado existente da qualificatória. `isSAT` define o novo
+   * estado (false converte uma passada SAT lançada por engano em passada normal).
+   */
   updateQualifierResult: (
     duoId: string,
     cattleCount: number,
     timeSeconds: number,
-    calledCattle?: number
+    calledCattle?: number,
+    isSAT?: boolean
   ) => void;
+
+  /** Remove a passada de qualificatória da dupla (volta para "aguardando"). */
+  removeQualifierResult: (duoId: string) => void;
+
+  /** Corrige uma passada da final (por id da passada). */
+  updateFinalResult: (
+    resultId: string,
+    cattleCount: number,
+    timeSeconds: number,
+    calledCattle?: number,
+    isSAT?: boolean
+  ) => void;
+
+  /** Remove uma passada da final (a dupla volta para a fila do bracket). */
+  removeFinalResult: (resultId: string) => void;
 
   /**
    * Adiciona resultado da final.
@@ -102,7 +122,7 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
     calledCattle?: number
   ) {
     const newResult: PassResult = {
-      id: crypto.randomUUID(),
+      id: newId(),
       duoId,
       stage: 'Qualifier',
       cattleCount: isSAT ? 0 : cattleCount,
@@ -118,21 +138,54 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
     duoId: string,
     cattleCount: number,
     timeSeconds: number,
-    calledCattle?: number
+    calledCattle?: number,
+    isSAT = false
   ) {
     setResults((prev) =>
       prev.map((r) =>
         r.duoId === duoId && r.stage === 'Qualifier'
           ? {
               ...r,
-              cattleCount,
-              timeSeconds,
+              cattleCount: isSAT ? 0 : cattleCount,
+              timeSeconds: isSAT ? SAT_TIME_SECONDS : timeSeconds,
+              isSAT,
               calledCattle,
               updatedAtISO: new Date().toISOString(),
             }
           : r
       )
     );
+  }
+
+  function removeQualifierResult(duoId: string) {
+    setResults((prev) => prev.filter((r) => !(r.duoId === duoId && r.stage === 'Qualifier')));
+  }
+
+  function updateFinalResult(
+    resultId: string,
+    cattleCount: number,
+    timeSeconds: number,
+    calledCattle?: number,
+    isSAT = false
+  ) {
+    setFinalResults((prev) =>
+      prev.map((r) =>
+        r.id === resultId
+          ? {
+              ...r,
+              cattleCount: isSAT ? 0 : cattleCount,
+              timeSeconds: isSAT ? SAT_TIME_SECONDS : timeSeconds,
+              isSAT,
+              calledCattle,
+              updatedAtISO: new Date().toISOString(),
+            }
+          : r
+      )
+    );
+  }
+
+  function removeFinalResult(resultId: string) {
+    setFinalResults((prev) => prev.filter((r) => r.id !== resultId));
   }
 
   function addFinalResult(
@@ -144,7 +197,7 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
     calledCattle?: number
   ) {
     const newResult: PassResult = {
-      id: crypto.randomUUID(),
+      id: newId(),
       duoId,
       stage: 'Final',
       bracket,
@@ -191,7 +244,10 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
     initializeFromCompetition,
     addQualifierResult,
     updateQualifierResult,
+    removeQualifierResult,
     addFinalResult,
+    updateFinalResult,
+    removeFinalResult,
     getBestQualifierScores,
     getFinalists,
     getFinalAggregates,

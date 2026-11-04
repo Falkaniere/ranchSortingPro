@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Competitor, RiderCategory } from 'core/models/Competidor';
-import { Duo } from 'core/models/Duo';
+import { Duo, canPair, computeDuoGroup, isDoublePrincipiante } from 'core/models/Duo';
+import { useResults } from 'context/ResultContext';
+import { normalizeName } from 'utils/nameNormalization';
 import { useToast } from '../../components/ui/Toast';
 import { Button } from '../../components/ui/Button';
 import { CategoryBadge } from '../../components/ui/Badge';
@@ -37,6 +39,15 @@ export const CompetitorList = React.memo(function CompetitorList({
 }: CompetitorListProps) {
   const navigate = useNavigate();
   const toast = useToast();
+  const { results, finalResults } = useResults();
+
+  /** Duplas do competidor que já têm passada lançada (qualificatória ou final). */
+  function duosWithResults(competitorId: string): Duo[] {
+    const ran = new Set([...results, ...finalResults].map((r) => r.duoId));
+    return duos.filter(
+      (d) => (d.riderOneId === competitorId || d.riderTwoId === competitorId) && ran.has(d.id)
+    );
+  }
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -52,17 +63,63 @@ export const CompetitorList = React.memo(function CompetitorList({
 
   function saveEdit() {
     if (!editingId) return;
-    if (!editName.trim()) { toast('O nome é obrigatório', 'error'); return; }
-    setCompetitors(
-      competitors.map((c) =>
-        c.id === editingId ? { ...c, name: editName.trim(), category: editCategory } : c
-      )
+    const newName = editName.trim();
+    if (!newName) { toast('O nome é obrigatório', 'error'); return; }
+    if (competitors.some((c) => c.id !== editingId && normalizeName(c.name) === normalizeName(newName))) {
+      toast('Já existe um competidor com este nome', 'error');
+      return;
+    }
+    const current = competitors.find((c) => c.id === editingId);
+    if (!current) return;
+    const categoryChanged = current.category !== editCategory;
+    if (categoryChanged && duosWithResults(editingId).length > 0) {
+      // Mudaria o grupo (1D/2D) de duplas que já correram — trocaria rankings/finais.
+      toast('Não é possível mudar a categoria: este competidor já tem passadas registradas.', 'error');
+      return;
+    }
+
+    const updated = competitors.map((c) =>
+      c.id === editingId ? { ...c, name: newName, category: editCategory } : c
     );
+    const byId = new Map(updated.map((c) => [c.id, c]));
+    const myDuos = duos.filter((d) => d.riderOneId === editingId || d.riderTwoId === editingId);
+    if (categoryChanged && myDuos.some((d) => {
+      const a = byId.get(d.riderOneId);
+      const b = byId.get(d.riderTwoId);
+      return a && b && !canPair(a.category, b.category);
+    })) {
+      toast('Com essa categoria, uma das duplas sorteadas ficaria Aberta+Aberta. Refaça o sorteio depois de ajustar.', 'error');
+      return;
+    }
+
+    setCompetitors(updated);
+    // Mantém as duplas coerentes: nome no label e grupo derivado das categorias.
+    if (myDuos.length > 0) {
+      setDuos(
+        duos.map((d) => {
+          if (d.riderOneId !== editingId && d.riderTwoId !== editingId) return d;
+          const a = byId.get(d.riderOneId);
+          const b = byId.get(d.riderTwoId);
+          if (!a || !b) return d;
+          return {
+            ...d,
+            label: `${a.name} & ${b.name}`,
+            group: computeDuoGroup(a.category, b.category),
+            doublePrincipiante: isDoublePrincipiante(a.category, b.category),
+          };
+        })
+      );
+    }
     setEditingId(null);
     toast('Competidor atualizado!', 'success');
   }
 
   function confirmDelete(c: Competitor) {
+    if (duosWithResults(c.id).length > 0) {
+      // Remover deixaria passadas órfãs (resultado sem dupla) no ranking.
+      toast(`${c.name} já tem passadas registradas e não pode ser removido.`, 'error');
+      return;
+    }
     setDeleteTarget(c);
   }
 

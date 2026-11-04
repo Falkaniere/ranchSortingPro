@@ -7,10 +7,12 @@ import { CategoryBadge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
 import { saveAthlete, listAthletes } from '../../services/firebase/athletes';
 import { tryAutoLinkCompetitor } from '../../services/competitorLinking';
+import { normalizeName } from '../../utils/nameNormalization';
 import {
   importCompetitorsFromExcel,
   ImportedCompetitorRow,
 } from '../../utils/importExcel';
+import { newId } from 'utils/uuid';
 
 interface ExcelImportModalProps {
   isOpen: boolean;
@@ -56,6 +58,10 @@ export function ExcelImportModal({
       }
       setSheetRows(rows);
       setSheetStep('confirm');
+      const unknown = rows.filter((r) => r.unknownCategory).length;
+      if (unknown > 0) {
+        toast(`${unknown} competidor(es) com categoria não reconhecida — assumida Aberta. Revise antes de sortear.`, 'warning');
+      }
     } catch {
       toast('Erro ao ler a planilha. Verifique o formato do arquivo.', 'error');
     }
@@ -70,12 +76,12 @@ export function ExcelImportModal({
     try {
       // Snapshot competitors before any await so we work with a consistent list
       const currentCompetitors = competitors;
-      const existingNames = new Set(currentCompetitors.map((c) => c.name.toLowerCase()));
-      const toAdd = sheetRows.filter((r) => !existingNames.has(r.name.toLowerCase()));
+      const existingNames = new Set(currentCompetitors.map((c) => normalizeName(c.name)));
+      const toAdd = sheetRows.filter((r) => !existingNames.has(normalizeName(r.name)));
 
       if (importToCompetition) {
         const newCompetitors: Competitor[] = toAdd.map((r) => ({
-          id: crypto.randomUUID(),
+          id: newId(),
           name: r.name,
           category: r.category,
           passes: numRounds,
@@ -196,7 +202,14 @@ export function ExcelImportModal({
             {sheetRows.map((r) => (
               <li key={r.name} className="flex items-center justify-between px-4 py-2">
                 <span className="text-sm text-rope-800">{r.name}</span>
-                <CategoryBadge category={r.category} />
+                <span className="flex items-center gap-2">
+                  {r.unknownCategory && (
+                    <span className="text-xs text-brand-500" title="Categoria não reconhecida — assumida Aberta. Corrija depois na lista.">
+                      “{r.unknownCategory}”?
+                    </span>
+                  )}
+                  <CategoryBadge category={r.category} />
+                </span>
               </li>
             ))}
           </ul>

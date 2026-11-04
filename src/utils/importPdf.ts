@@ -1,7 +1,8 @@
 import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist';
 import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import { Duo, DuoGroup } from 'core/models/Duo';
-import { Competitor, RiderCategory } from 'core/index';
+import { Competitor } from 'core/index';
+import { buildImportedDuos } from 'utils/importDuos';
 
 // Servido como asset estático comum (copiado para public/ pelo script
 // scripts/copy-pdf-worker.js) em vez de resolvido via `new URL(import.meta.url)`,
@@ -138,45 +139,20 @@ export async function parseDuoPairsFromPdf(file: File): Promise<ParsedPdfPair[]>
 
 /**
  * Converte pares já resolvidos (com grupo definido) em Duo[], criando competidores
- * que ainda não existem — mesma estratégia usada na importação de duplas via Excel.
+ * que ainda não existem — mesma estratégia da importação via Excel
+ * (ver `buildImportedDuos`: id estável por par, sem duplicar, com avisos).
  */
 export function buildDuosFromParsedPairs(
   resolvedPairs: Array<ParsedPdfPair & { group: DuoGroup }>,
   competitors: Competitor[]
-): { duos: Duo[]; newCompetitors: Competitor[] } {
-  const newCompetitors: Competitor[] = [];
-
-  function findOrCreate(name: string, group: DuoGroup): Competitor {
-    const existing =
-      competitors.find((c) => c.name.toLowerCase() === name.toLowerCase()) ||
-      newCompetitors.find((c) => c.name.toLowerCase() === name.toLowerCase());
-    if (existing) return existing;
-
-    // Principiante+Principiante e Light+Light são pares válidos, ao contrário de Aberta+Aberta —
-    // escolhe um padrão que nunca forma uma combinação inválida quando ambos são criados automaticamente.
-    const fallbackCategory: RiderCategory = group === '2D' ? 'Principiante' : 'Light';
-    const created: Competitor = {
-      id: crypto.randomUUID(),
-      name,
-      category: fallbackCategory,
-      passes: 0,
-    };
-    newCompetitors.push(created);
-    return created;
-  }
-
-  const duos: Duo[] = resolvedPairs.map((pair) => {
-    const riderOne = findOrCreate(pair.competitor1Name, pair.group);
-    const riderTwo = findOrCreate(pair.competitor2Name, pair.group);
-    return {
-      id: crypto.randomUUID(),
-      riderOneId: riderOne.id,
-      riderTwoId: riderTwo.id,
-      label: `${pair.competitor1Name} & ${pair.competitor2Name}`,
-      group: pair.group,
-      passNumber: pair.passNumber,
-    };
-  });
-
-  return { duos, newCompetitors };
+): { duos: Duo[]; newCompetitors: Competitor[]; warnings: string[] } {
+  return buildImportedDuos(
+    resolvedPairs.map((p) => ({
+      passNumber: p.passNumber,
+      name1: p.competitor1Name,
+      name2: p.competitor2Name,
+      group: p.group,
+    })),
+    competitors
+  );
 }

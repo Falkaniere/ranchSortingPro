@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useResults } from 'context/ResultContext';
 import { useCompetition } from '../../context/CompetitionContext';
-import { FinalAggregationEntry } from 'core/logic/finals';
+import { FinalAggregationEntry, pendingFinalPasses } from 'core/logic/finals';
+import { formatTime } from 'utils/formatTime';
 import { useToast } from '../../components/ui/Toast';
 import { exportToExcel } from 'utils/exportExcel';
 import { Button } from '../../components/ui/Button';
@@ -16,11 +17,14 @@ export default function FinalResults() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const toast = useToast();
-  const { getFinalAggregates, duosMeta, results: qualifierResults, finalResults } = useResults();
+  const { getFinalAggregates, getFinalists, duosMeta, results: qualifierResults, finalResults } = useResults();
   const { duos: compDuos, competition, advanceStatus, persistQualifierResults, persistFinalResults } = useCompetition();
   const [isFinishing, setIsFinishing] = useState(false);
 
   const aggregates = getFinalAggregates();
+  // Passadas da final que ainda faltam — não deixa encerrar a prova incompleta.
+  const { pending1D, pending2D } = pendingFinalPasses(getFinalists(competition?.finalsCutoff), finalResults);
+  const pendingCount = pending1D.length + pending2D.length;
   const metaDuos = duosMeta.length > 0 ? duosMeta : compDuos;
 
   // While a finished competition is being loaded from Firestore, ResultContext
@@ -53,6 +57,7 @@ export default function FinalResults() {
       bracket: a.bracket,
       finalCattle: a.finalCattle,
       finalTime: a.finalTimeSeconds,
+      finalIsSAT: a.finalIsSAT,
     };
   });
 
@@ -70,6 +75,11 @@ export default function FinalResults() {
   }
 
   async function handleFinish() {
+    if (pendingCount > 0) {
+      toast(`Faltam ${pendingCount} passada(s) da final. Registre todas antes de finalizar.`, 'error');
+      return;
+    }
+    if (!window.confirm('Finalizar a competição? Depois disso os resultados não podem mais ser alterados.')) return;
     setIsFinishing(true);
     try {
       // Explicitly flush the latest results into the pending patch before
@@ -100,7 +110,7 @@ export default function FinalResults() {
         Dupla: r.duoLabel,
         Categoria: r.group,
         Bois: r.finalCattle,
-        'Tempo (s)': r.finalTime.toFixed(2),
+        'Tempo (s)': r.finalIsSAT ? 'SAT' : r.finalTime.toFixed(2),
       })),
       'Resultados_Finais'
     );
@@ -142,7 +152,7 @@ export default function FinalResults() {
                       <span className="text-rope-400 text-xs ml-1">bois</span>
                     </td>
                     <td className="px-4 py-3 text-center text-rope-600 font-medium">
-                      {r.finalTime.toFixed(2)}s
+                      {formatTime(r.finalTime, r.finalIsSAT)}
                     </td>
                   </tr>
                 ))}
@@ -198,9 +208,16 @@ export default function FinalResults() {
                 Voltar ao Início
               </Button>
             ) : (
-              <Button onClick={handleFinish} loading={isFinishing}>
-                Finalizar Competição
-              </Button>
+              <div className="flex flex-col items-center gap-2">
+                {pendingCount > 0 && (
+                  <p className="text-xs text-brand-500">
+                    Faltam {pendingCount} passada(s) da final ({pending1D.length} na 1D, {pending2D.length} na 2D).
+                  </p>
+                )}
+                <Button onClick={handleFinish} loading={isFinishing} disabled={pendingCount > 0}>
+                  Finalizar Competição
+                </Button>
+              </div>
             )}
           </div>
         </div>

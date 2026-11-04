@@ -76,7 +76,7 @@ export function PdfImportModal({
       return;
     }
 
-    const { duos, newCompetitors } = buildDuosFromParsedPairs(
+    const { duos, newCompetitors, warnings } = buildDuosFromParsedPairs(
       resolved as Array<ParsedPdfPair & { group: DuoGroup }>,
       competitors
     );
@@ -86,6 +86,7 @@ export function PdfImportModal({
     }
 
     onImported(duos);
+    warnings.forEach((w) => toast(w, 'warning'));
     toast(`${duos.length} duplas importadas do PDF!`, 'success');
     handleClose();
   }

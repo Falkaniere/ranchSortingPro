@@ -1,7 +1,7 @@
 import { DuoScore, PassResult, normalizeSAT } from '../models/PassResult';
 import { DuoGroup } from '../models/Duo';
 import { DEFAULT_FINALS_CUTOFF } from '../constants';
-import { standingsFromScores } from './scoring';
+import { standingsFromScores, compareByScore } from './scoring';
 
 export interface FinalsSelection {
   finalists1D: DuoScore[];
@@ -57,6 +57,8 @@ export interface FinalAggregationEntry {
   finalCattle: number;
   /** Tempo da passada da final em segundos (não acumula com a qualificatória). */
   finalTimeSeconds: number;
+  /** Passada da final foi SAT. */
+  finalIsSAT?: boolean;
 }
 
 /**
@@ -85,12 +87,56 @@ export function aggregateFinals(
       bracket,
       finalCattle: n.cattleCount,
       finalTimeSeconds: n.timeSeconds,
+      finalIsSAT: !!pass.isSAT,
     });
   }
-  return Array.from(map.values()).sort((a, b) => {
-    if (b.finalCattle !== a.finalCattle) return b.finalCattle - a.finalCattle;
-    return a.finalTimeSeconds - b.finalTimeSeconds;
-  });
+  return Array.from(map.values()).sort((a, b) =>
+    compareByScore(
+      { cattleCount: a.finalCattle, timeSeconds: a.finalTimeSeconds },
+      { cattleCount: b.finalCattle, timeSeconds: b.finalTimeSeconds }
+    )
+  );
+}
+
+/**
+ * Competidores que aparecem em mais de uma dupla finalista do MESMO bracket
+ * (com parceiros diferentes). Muitos regulamentos limitam isso (cavalo/descanso);
+ * o app não bloqueia, mas avisa o organizador.
+ *
+ * Retorna riderId -> duoIds finalistas em que ele aparece (só quando 2+).
+ */
+export function findRiderConflicts(
+  finalistDuoIds: string[],
+  duos: Array<{ id: string; riderOneId: string; riderTwoId: string }>
+): Map<string, string[]> {
+  const byId = new Map(duos.map((d) => [d.id, d]));
+  const count = new Map<string, string[]>();
+  for (const duoId of finalistDuoIds) {
+    const d = byId.get(duoId);
+    if (!d) continue;
+    for (const rider of [d.riderOneId, d.riderTwoId]) {
+      count.set(rider, [...(count.get(rider) ?? []), duoId]);
+    }
+  }
+  return new Map(Array.from(count.entries()).filter(([, ids]) => ids.length > 1));
+}
+
+/**
+ * Passadas da final que ainda faltam: finalistas de cada bracket sem passada
+ * registrada naquele bracket.
+ */
+export function pendingFinalPasses(
+  selection: Pick<FinalsSelection, 'finalists1D' | 'finalists2D'>,
+  finalResults: PassResult[]
+): { pending1D: string[]; pending2D: string[] } {
+  const finals = finalResults.filter((r) => r.stage === 'Final');
+  // Passadas legadas sem `bracket` contam para a final da categoria da dupla.
+  const ran = (f: DuoScore, bracket: DuoGroup) =>
+    finals.some((r) => r.duoId === f.duoId && (r.bracket ?? f.group) === bracket);
+  return {
+    pending1D: selection.finalists1D.filter((f) => !ran(f, '1D')).map((f) => f.duoId),
+    pending2D: selection.finalists2D.filter((f) => !ran(f, '2D')).map((f) => f.duoId),
+  };
 }
 
 /** Resultado da passada da final do líder atual do bracket. */

@@ -1,5 +1,6 @@
 import { Competitor } from '../models/Competidor';
 import { Duo, computeDuoGroup, canPair, isDoublePrincipiante } from '../models/Duo';
+import { normalizeName } from '../../utils/nameNormalization';
 
 export interface PairingOutput {
   duos: Duo[];
@@ -85,8 +86,13 @@ function havelHakimiRegular(
   passes: number,
   seedState: { seed: number },
   maxTries = 50,
-  extraCompetitorId?: string
+  extraCompetitorId?: string,
+  allowPartial = false
 ): Duo[] {
+  // Em modo parcial (há pares incompatíveis, ex.: Aberta+Aberta), guarda a
+  // tentativa com mais duplas em vez de falhar; quem ficou com menos passadas é
+  // reportado pelo chamador.
+  let bestPartial: Duo[] | null = null;
   for (let attempt = 0; attempt < maxTries; attempt++) {
     const nodes = competitors.map((c) => ({
       id: c.id,
@@ -119,13 +125,19 @@ function havelHakimiRegular(
         );
 
       if (candidates.length < r) {
-        ok = false;
-        break;
+        if (!allowPartial) {
+          ok = false;
+          break;
+        }
       }
 
       shuffleInPlace(candidates, seedState);
       candidates.sort((a, b) => b.remaining - a.remaining);
       const chosen = candidates.slice(0, r);
+      if (chosen.length < r) {
+        // Parcial: este competidor não tem mais adversários compatíveis.
+        ok = false;
+      }
 
       for (const u of chosen) {
         v.neighbors.add(u.id);
@@ -135,9 +147,10 @@ function havelHakimiRegular(
         const [a, b] = [v.id, u.id].sort();
         edges.push([a, b]);
       }
+      if (chosen.length < r) v.remaining = 0; // desiste do restante (parcial)
     }
 
-    if (!ok) continue;
+    if (!ok && !allowPartial) continue;
 
     const duos: Duo[] = edges.map(([aId, bId]) => {
       const a = byId.get(aId)!;
@@ -159,6 +172,14 @@ function havelHakimiRegular(
       shuffleInPlace(duos, seedState);
       return duos;
     }
+    if (allowPartial && (!bestPartial || duos.length > bestPartial.length)) {
+      bestPartial = duos;
+    }
+  }
+
+  if (allowPartial) {
+    if (bestPartial) shuffleInPlace(bestPartial, seedState);
+    return bestPartial ?? [];
   }
 
   throw new Error(
@@ -184,7 +205,16 @@ export function generateUniqueDuos(
     passes = competitorsInput[0].passes;
   }
 
+  if (!Number.isInteger(passes)) {
+    throw new Error('Número de passadas deve ser um número inteiro.');
+  }
   if (passes < 0) throw new Error('Passadas não pode ser negativo.');
+
+  const ids = new Set<string>();
+  for (const c of competitorsInput) {
+    if (ids.has(c.id)) throw new Error(`Competidor duplicado na lista: ${c.name}.`);
+    ids.add(c.id);
+  }
   if (passes > n - 1) {
     throw new Error(
       `Número de passadas (${passes}) maior do que o permitido.\n` +
@@ -200,6 +230,17 @@ export function generateUniqueDuos(
   }));
 
   const warnings: string[] = [];
+
+  const nameCount = new Map<string, string[]>();
+  for (const c of competitors) {
+    const key = normalizeName(c.name);
+    nameCount.set(key, [...(nameCount.get(key) ?? []), c.name]);
+  }
+  const dupNames = Array.from(nameCount.values()).filter((v) => v.length > 1).map((v) => v[0]);
+  if (dupNames.length > 0) {
+    warnings.push(`Nomes repetidos entre competidores (confira se não é a mesma pessoa): ${dupNames.join(', ')}`);
+  }
+
   let extraCompetitorId: string | undefined;
 
   // Quando N*passes é ímpar (N ímpar e passes ímpar), sortear um competidor para receber passada extra
@@ -229,7 +270,25 @@ export function generateUniqueDuos(
   } else if (options.method === 'roundRobin' && n % 2 !== 0) {
     throw new Error('Round-robin requer número PAR de competidores.');
   } else {
-    duos = havelHakimiRegular(competitors, passes, seedState, 50, extraCompetitorId);
+    try {
+      duos = havelHakimiRegular(competitors, passes, seedState, 50, extraCompetitorId);
+    } catch (err) {
+      if (!hasIncompatiblePair) throw err;
+      // Há pares incompatíveis (Aberta+Aberta): gera o máximo possível e avisa
+      // quem ficou com menos passadas, em vez de falhar com mensagem genérica.
+      duos = havelHakimiRegular(competitors, passes, seedState, 50, extraCompetitorId, true);
+      if (duos.length === 0) {
+        throw new Error(
+          'Não é possível formar duplas: competidores da categoria Aberta não podem correr juntos. ' +
+          'Inclua competidores de outras categorias.'
+        );
+      }
+      const abertas = competitors.filter((c) => c.category === 'Aberta').length;
+      warnings.push(
+        `Há ${abertas} competidor(es) Aberta para poucos parceiros compatíveis (Aberta+Aberta não é permitido). ` +
+        'O sorteio gerou o máximo de duplas possível.'
+      );
+    }
   }
 
   // Atribui passNumber sequencial a cada dupla

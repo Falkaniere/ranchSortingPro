@@ -16,7 +16,7 @@ import { db } from '../../firebase';
 import { Competitor, normalizeCategory } from '../../core/models/Competidor';
 import { Duo } from '../../core/models/Duo';
 import { PassResult } from '../../core/models/PassResult';
-import { DEFAULT_FINALS_CUTOFF } from '../../core/constants';
+import { DEFAULT_FINALS_CUTOFF, DEFAULT_MAX_PASS_TIME_SECONDS } from '../../core/constants';
 import { timestampToISO } from './firestoreHelpers';
 
 import type { CompetitionStatus } from '../../core/models/CompetitionStatus';
@@ -34,6 +34,11 @@ export interface Competition {
   numRounds: number;
   /** Quantas duplas (top X) se classificam para a final. Padrão: 10. */
   finalsCutoff: number;
+  /**
+   * Tempo máximo por passada (segundos), conforme o regulamento da prova.
+   * Ausente em provas antigas → 90 s (ver resolveMaxPassTime).
+   */
+  maxPassTimeSeconds?: number;
   /** Valor da inscrição em reais (BRL). Opcional. */
   entryFee?: number;
   /** Chave PIX para pagamento da inscrição. Opcional. */
@@ -77,6 +82,10 @@ function toCompetition(id: string, data: any): Competition {
     status: data.status ?? 'draft',
     numRounds: data.numRounds ?? 1,
     finalsCutoff: data.finalsCutoff ?? DEFAULT_FINALS_CUTOFF,
+    maxPassTimeSeconds:
+      typeof data.maxPassTimeSeconds === 'number' && isFinite(data.maxPassTimeSeconds)
+        ? data.maxPassTimeSeconds
+        : undefined,
     // Coerção defensiva: docs antigos/malformados podem ter tipos inesperados.
     // Consumidores (ex.: entryFee.toLocaleString) sempre recebem number|undefined
     // e string|undefined.
@@ -101,7 +110,8 @@ export async function createCompetition(
   numRounds = 1,
   finalsCutoff = DEFAULT_FINALS_CUTOFF,
   entryFee = 0,
-  pixKey = ''
+  pixKey = '',
+  maxPassTimeSeconds = DEFAULT_MAX_PASS_TIME_SECONDS
 ): Promise<Competition> {
   const payload = {
     ownerId,
@@ -113,6 +123,7 @@ export async function createCompetition(
     status: 'draft' as CompetitionStatus,
     numRounds,
     finalsCutoff,
+    maxPassTimeSeconds,
     entryFee,
     pixKey,
     competitors: [],

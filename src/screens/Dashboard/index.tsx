@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useCompetition } from '../../context/CompetitionContext';
 import { useSubscription } from '../../hooks/useSubscription';
-import { STATUS_ROUTES, DEFAULT_FINALS_CUTOFF, competitionTab, COMPETITION_TAB_LABELS, CompetitionTab } from '../../core/constants';
+import {
+  STATUS_ROUTES, DEFAULT_FINALS_CUTOFF, competitionTab, COMPETITION_TAB_LABELS, CompetitionTab,
+  DEFAULT_MAX_PASS_TIME_SECONDS, MIN_PASS_TIME_LIMIT, MAX_PASS_TIME_LIMIT, sanitizeNumRounds,
+} from '../../core/constants';
 import { signOut } from '../../services/firebase/auth';
 import {
   Competition,
@@ -57,6 +60,7 @@ export default function DashboardScreen() {
   const [newDate, setNewDate] = useState('');
   const [newNumRounds, setNewNumRounds] = useState(1);
   const [newFinalsCutoff, setNewFinalsCutoff] = useState(DEFAULT_FINALS_CUTOFF);
+  const [newMaxPassTime, setNewMaxPassTime] = useState(DEFAULT_MAX_PASS_TIME_SECONDS);
   const [newEntryFee, setNewEntryFee] = useState('');
   const [newPixKey, setNewPixKey] = useState('');
   const [nameError, setNameError] = useState('');
@@ -76,10 +80,10 @@ export default function DashboardScreen() {
     setCreating(true);
     try {
       const feeValue = parseBRLInput(newEntryFee);
-      const c = await createCompetition(user.uid, newName.trim(), newLocation.trim(), newDate, newNumRounds, newFinalsCutoff, feeValue, newPixKey.trim());
+      const c = await createCompetition(user.uid, newName.trim(), newLocation.trim(), newDate, newNumRounds, newFinalsCutoff, feeValue, newPixKey.trim(), newMaxPassTime);
       setCompetitions((prev) => [c, ...prev]);
       setCreateOpen(false);
-      setNewName(''); setNewLocation(''); setNewDate(''); setNewNumRounds(1); setNewFinalsCutoff(DEFAULT_FINALS_CUTOFF); setNewEntryFee(''); setNewPixKey('');
+      setNewName(''); setNewLocation(''); setNewDate(''); setNewNumRounds(1); setNewFinalsCutoff(DEFAULT_FINALS_CUTOFF); setNewMaxPassTime(DEFAULT_MAX_PASS_TIME_SECONDS); setNewEntryFee(''); setNewPixKey('');
       toast('Competição criada!', 'success');
       loadCompetition(c);
       navigate(`/competition/${c.id}/registration`);
@@ -272,7 +276,7 @@ export default function DashboardScreen() {
       {/* Create Modal */}
       <Modal
         isOpen={createOpen}
-        onClose={() => { setCreateOpen(false); setNewName(''); setNameError(''); setNewNumRounds(1); setNewFinalsCutoff(DEFAULT_FINALS_CUTOFF); setNewEntryFee(''); setNewPixKey(''); }}
+        onClose={() => { setCreateOpen(false); setNewName(''); setNameError(''); setNewNumRounds(1); setNewFinalsCutoff(DEFAULT_FINALS_CUTOFF); setNewMaxPassTime(DEFAULT_MAX_PASS_TIME_SECONDS); setNewEntryFee(''); setNewPixKey(''); }}
         title="Nova Competição"
         footer={
           <>
@@ -314,8 +318,9 @@ export default function DashboardScreen() {
               type="number"
               min={1}
               max={50}
+              step={1}
               value={newNumRounds}
-              onChange={(e) => { const v = Number(e.target.value); setNewNumRounds(isNaN(v) ? 1 : Math.max(1, Math.min(50, v))); }}
+              onChange={(e) => setNewNumRounds(sanitizeNumRounds(e.target.value))}
               className="w-full px-3 py-2 rounded-lg border border-dust-300 hover:border-saddle-400 focus:outline-none focus:ring-2 focus:ring-hay-400 focus:border-hay-400 text-sm text-rope-800"
             />
             <p className="text-xs text-rope-400 mt-1">
@@ -337,6 +342,26 @@ export default function DashboardScreen() {
             />
             <p className="text-xs text-rope-400 mt-1">
               Na final 1D entram as top {newFinalsCutoff} duplas gerais. Na final 2D entram as top {newFinalsCutoff} duplas da categoria 2D.
+            </p>
+          </div>
+          <div>
+            <label className="text-sm font-medium text-rope-700 block mb-1">
+              Tempo máximo por passada (segundos)
+            </label>
+            <input
+              type="number"
+              min={MIN_PASS_TIME_LIMIT}
+              max={MAX_PASS_TIME_LIMIT}
+              step={1}
+              value={newMaxPassTime}
+              onChange={(e) => {
+                const v = Math.trunc(Number(e.target.value));
+                setNewMaxPassTime(isNaN(v) ? DEFAULT_MAX_PASS_TIME_SECONDS : Math.max(MIN_PASS_TIME_LIMIT, Math.min(MAX_PASS_TIME_LIMIT, v)));
+              }}
+              className="w-full px-3 py-2 rounded-lg border border-dust-300 hover:border-saddle-400 focus:outline-none focus:ring-2 focus:ring-hay-400 focus:border-hay-400 text-sm text-rope-800"
+            />
+            <p className="text-xs text-rope-400 mt-1">
+              Conforme o regulamento (padrão 60 s; algumas associações usam 90 s ou 120 s).
             </p>
           </div>
           <div className="grid grid-cols-2 gap-3">

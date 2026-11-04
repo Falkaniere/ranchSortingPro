@@ -22,7 +22,11 @@ export default function Duos() {
   const navigate = useNavigate();
   const toast = useToast();
   const { isPro } = useSubscription();
-  const { setDuosMeta } = useResults();
+  const { setDuosMeta, results, finalResults } = useResults();
+  // Importar substitui TODAS as duplas: com passadas já lançadas, os resultados
+  // ficariam órfãos (apontando para duplas que não existem mais).
+  const hasResults = results.length > 0 || finalResults.length > 0;
+  const importLockedMsg = 'Já existem passadas registradas — não é possível substituir as duplas.';
   const { competitors, duos, setDuos, setCompetitors: setCompetitorsCtx, competition } = useCompetition();
   const isFinished = competition?.status === 'finished';
 
@@ -47,12 +51,19 @@ export default function Duos() {
   async function handleImport(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+    if (hasResults) { toast(importLockedMsg, 'error'); return; }
+    if (duos.length > 0 && !window.confirm(`Substituir as ${duos.length} duplas atuais pelas da planilha?`)) return;
     try {
-      const importedDuos = await importDuosFromExcel(file, competitors, setCompetitors);
+      const { duos: importedDuos, warnings } = await importDuosFromExcel(file, competitors, setCompetitors);
+      if (importedDuos.length === 0) {
+        toast('Nenhuma dupla válida na planilha. Use as colunas "Dupla" (Nome 1 & Nome 2) e "Categoria".', 'error');
+        return;
+      }
       setDuos(importedDuos);
       setDuosMeta(importedDuos);
+      warnings.forEach((w) => toast(w, 'warning'));
       toast(`${importedDuos.length} duplas importadas!`, 'success');
-      e.target.value = '';
     } catch {
       toast('Erro ao importar. Verifique o formato do arquivo.', 'error');
     }
@@ -185,7 +196,7 @@ export default function Duos() {
             </Button>
             {!isFinished && (
               <>
-                <Button variant="secondary" size="sm" onClick={() => fileRef.current?.click()}>
+                <Button variant="secondary" size="sm" onClick={() => (hasResults ? toast(importLockedMsg, 'error') : fileRef.current?.click())}>
                   Importar Excel
                 </Button>
                 <input
@@ -195,7 +206,7 @@ export default function Duos() {
                   onChange={handleImport}
                   className="hidden"
                 />
-                <Button variant="secondary" size="sm" onClick={() => setPdfImportOpen(true)}>
+                <Button variant="secondary" size="sm" onClick={() => (hasResults ? toast(importLockedMsg, 'error') : setPdfImportOpen(true))}>
                   Importar PDF
                 </Button>
               </>

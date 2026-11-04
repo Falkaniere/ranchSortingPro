@@ -2,6 +2,7 @@ import React from 'react';
 import { useResults } from 'context/ResultContext';
 import { standingsFromScores } from 'core/logic/scoring';
 import { Duo } from 'core/models/Duo';
+import { formatTime } from 'utils/formatTime';
 
 interface QualifiersResultsProps {
   duos?: Duo[];
@@ -39,7 +40,7 @@ export default function QualifiersResults({
                   <td>{duo?.label ?? s.duoId}</td>
                   <td>{s.group}</td>
                   <td>{s.cattleCount}</td>
-                  <td>{s.timeSeconds}</td>
+                  <td>{formatTime(s.timeSeconds, s.isSAT)}</td>
                 </tr>
               );
             })}

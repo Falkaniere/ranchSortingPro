@@ -8,6 +8,7 @@ import { GroupBadge } from '../../../../components/ui/Badge';
 import { Spinner } from '../../../../components/ui/Spinner';
 import { EmptyState } from '../../../../components/ui/EmptyState';
 import { Button } from '../../../../components/ui/Button';
+import { formatTime } from '../../../../utils/formatTime';
 
 export default function CompetitionResults() {
   const { competitionId } = useParams<{ competitionId: string }>();
@@ -122,7 +123,7 @@ export default function CompetitionResults() {
                         {row.finalCattle}
                       </td>
                       <td className="px-4 py-2.5 text-center text-rope-600">
-                        {row.finalTimeSeconds.toFixed(2)}s
+                        {formatTime(row.finalTimeSeconds, row.finalIsSAT)}
                       </td>
                     </tr>
                   ))}

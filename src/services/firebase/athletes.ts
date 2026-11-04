@@ -10,6 +10,7 @@ import { db } from '../../firebase';
 import { RiderCategory, normalizeCategory } from '../../core/models/Competidor';
 import { Competitor } from '../../core/models/Competidor';
 import { timestampToISO } from './firestoreHelpers';
+import { newId } from 'utils/uuid';
 
 export interface AthleteProfile {
   id: string;
@@ -55,7 +56,7 @@ export function importProfilesAsCompetitors(
   passes: number
 ): Competitor[] {
   return profiles.map((p) => ({
-    id: crypto.randomUUID(),
+    id: newId(),
     name: p.name,
     category: p.category,
     passes,

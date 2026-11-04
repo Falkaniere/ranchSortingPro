@@ -49,8 +49,55 @@ export const CATEGORIES: { label: string; value: RiderCategory; hint: string }[]
   { label: 'Principiante', value: 'Principiante', hint: 'Grupo 2D (Principiante+Principiante conta como 1D)' },
 ];
 
-/** Tempo máximo permitido por passada (segundos). */
-export const MAX_PASS_TIME_SECONDS = 90;
+/**
+ * Tempo máximo padrão por passada (segundos) para provas NOVAS. O padrão mais
+ * comum no Brasil é 60 s; varia por regulamento (Mangalarga 90 s, outros 120 s),
+ * por isso é configurável por prova (`Competition.maxPassTimeSeconds`).
+ */
+export const DEFAULT_MAX_PASS_TIME_SECONDS = 60;
+
+/** Limite usado por provas antigas, criadas antes do campo existir. */
+export const LEGACY_MAX_PASS_TIME_SECONDS = 90;
+
+/** Faixa aceita para o limite configurável (o SAT usa 120 s como sentinela). */
+export const MIN_PASS_TIME_LIMIT = 10;
+export const MAX_PASS_TIME_LIMIT = 120;
+
+/** @deprecated use o limite da prova (resolveMaxPassTime). Mantido p/ compat. */
+export const MAX_PASS_TIME_SECONDS = LEGACY_MAX_PASS_TIME_SECONDS;
+
+/** Limite de tempo efetivo de uma prova (provas antigas → 90 s). */
+export function resolveMaxPassTime(competition?: { maxPassTimeSeconds?: unknown } | null): number {
+  const v = competition?.maxPassTimeSeconds;
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return Math.min(MAX_PASS_TIME_LIMIT, Math.max(MIN_PASS_TIME_LIMIT, Math.trunc(v)));
+  }
+  return LEGACY_MAX_PASS_TIME_SECONDS;
+}
+
+/** Arredonda o tempo para centésimos (precisão exibida e usada no ranking). */
+export function roundPassTime(t: number): number {
+  return Math.round(t * 100) / 100;
+}
+
+/**
+ * Valida o tempo digitado de uma passada. Retorna o tempo arredondado a
+ * centésimos ou `null` se inválido (vazio, não numérico, <= 0 ou > limite).
+ */
+export function parsePassTime(raw: string, maxSeconds: number): number | null {
+  if (raw == null || String(raw).trim() === '') return null;
+  const t = Number(String(raw).replace(',', '.'));
+  if (!Number.isFinite(t)) return null;
+  const r = roundPassTime(t);
+  if (r <= 0 || r > maxSeconds) return null;
+  return r;
+}
+
+/** Saneia o nº de passadas por competidor digitado (inteiro, 1..50). */
+export function sanitizeNumRounds(v: unknown): number {
+  const n = Math.trunc(Number(v));
+  return Number.isFinite(n) ? Math.max(1, Math.min(50, n)) : 1;
+}
 
 /** Quantidade padrão de duplas classificadas para a final (top X). */
 export const DEFAULT_FINALS_CUTOFF = 10;

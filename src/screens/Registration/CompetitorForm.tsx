@@ -10,6 +10,7 @@ import { UpgradeBadge, UpgradeModal } from '../../components/ui/UpgradePrompt';
 import { saveAthlete } from '../../services/firebase/athletes';
 import { tryAutoLinkCompetitor } from '../../services/competitorLinking';
 import { CATEGORIES } from '../../core/constants';
+import { newId } from 'utils/uuid';
 
 interface CompetitorFormProps {
   competitors: Competitor[];
@@ -47,7 +48,7 @@ export function CompetitorForm({
     );
     if (isDuplicate) { setNameError('Já existe um competidor com este nome'); return; }
     const newCompetitor: Competitor = {
-      id: crypto.randomUUID(),
+      id: newId(),
       name: name.trim(),
       category,
       passes: numRounds,

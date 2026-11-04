@@ -24,6 +24,7 @@ import {
 } from '../../core/models/Duo';
 import { normalizeName } from '../../utils/nameNormalization';
 import { timestampToISO, timestampToISOOrUndefined } from './firestoreHelpers';
+import { newId } from 'utils/uuid';
 
 const COLLECTION = 'duoRegistrations';
 
@@ -167,9 +168,18 @@ function resolveCompetitorId(
     (c) => normalizeName(c.name) === normalized && c.category === rider.category
   );
   if (match) return { competitor: match, isNew: false };
+  // Mesmo nome com OUTRA categoria: antes criava um 2º competidor homônimo
+  // (duas "Ana" na prova). Bloqueia com erro claro para o organizador resolver.
+  const sameName = existing.find((c) => normalizeName(c.name) === normalized);
+  if (sameName) {
+    throw new Error(
+      `${rider.name} já está na prova como ${sameName.category}, mas a inscrição informa ${rider.category}. ` +
+      'Corrija a categoria do competidor em Inscrições ou recuse esta inscrição.'
+    );
+  }
   return {
     competitor: {
-      id: crypto.randomUUID(),
+      id: newId(),
       name: rider.name.trim(),
       category: rider.category,
       passes: numRounds,

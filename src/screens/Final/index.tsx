@@ -8,7 +8,7 @@ import { PassResult, SAT_TIME_SECONDS } from 'core/models/PassResult';
 import { formatTime } from 'utils/formatTime';
 import { Duo, DuoGroup } from 'core/models/Duo';
 import { exportToExcel } from 'utils/exportExcel';
-import { MAX_PASS_TIME_SECONDS } from '../../core/constants';
+import { parsePassTime } from '../../core/constants';
 import { exportResultsToPng } from 'utils/exportPng';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -18,7 +18,8 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { UpgradeBadge, UpgradeModal } from '../../components/ui/UpgradePrompt';
 import { QuickSelect } from '../../components/ui/QuickSelect';
 import { TimeToBeatCard } from '../../components/ui/TimeToBeatCard';
-import { computeTimeToBeat } from 'core/logic/finals';
+import { computeTimeToBeat, findRiderConflicts } from 'core/logic/finals';
+import { compareByScore, findTieGroups } from 'core/logic/scoring';
 
 type PendingEntry = {
   duoId: string;
@@ -26,6 +27,7 @@ type PendingEntry = {
   group: DuoGroup;
   cattleCount: number;
   timeSeconds: number;
+  isSAT?: boolean;
 };
 
 type FormState = { cattle: number | null; calledCattle: number | null; time: string };
@@ -37,8 +39,8 @@ export default function Finals() {
   const toast = useToast();
   const { isPro } = useSubscription();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
-  const { getFinalists, getBestQualifierScores, getFinalAggregates, addFinalResult, finalResults, duosMeta } = useResults();
-  const { competition } = useCompetition();
+  const { getFinalists, getBestQualifierScores, getFinalAggregates, addFinalResult, updateFinalResult, removeFinalResult, finalResults, duosMeta } = useResults();
+  const { competition, competitors, maxPassTimeSeconds } = useCompetition();
   const isFinished = competition?.status === 'finished';
 
   const finalists = useMemo(() => getFinalists(competition?.finalsCutoff), [getFinalists, competition?.finalsCutoff]);
@@ -48,8 +50,9 @@ export default function Finals() {
   const [activeTab, setActiveTab] = useState<'1D' | '2D'>('2D');
   const [forms, setForms] = useState<Record<'1D' | '2D', FormState>>({ '1D': emptyForm(), '2D': emptyForm() });
   const [timeError, setTimeError] = useState('');
+  const [editing, setEditing] = useState<{ id: string; cattle: string; time: string; calledCattle: string; isSAT: boolean } | null>(null);
 
-  function toPendingEntries(entries: Array<{ duoId: string; cattleCount: number; timeSeconds: number }>): PendingEntry[] {
+  function toPendingEntries(entries: Array<{ duoId: string; cattleCount: number; timeSeconds: number; isSAT?: boolean }>): PendingEntry[] {
     return entries.map((e) => {
       const duo = duosMeta.find((d: Duo) => d.id === e.duoId);
       return {
@@ -58,6 +61,7 @@ export default function Finals() {
         group: duo?.group ?? '1D',
         cattleCount: e.cattleCount,
         timeSeconds: e.timeSeconds,
+        isSAT: e.isSAT,
       };
     });
   }
@@ -88,6 +92,7 @@ export default function Finals() {
         const quali = bestScores.get(r.duoId);
         if (!duo || !quali) return null;
         return {
+          resultId: r.id,
           duoId: r.duoId,
           label: duo.label,
           passNumber: duo.passNumber,
@@ -95,6 +100,7 @@ export default function Finals() {
           bracket: r.bracket ?? duo.group,
           qualiCattle: quali.cattleCount,
           qualiTime: quali.timeSeconds,
+          qualiIsSAT: !!quali.isSAT,
           finalCattle: r.cattleCount,
           finalTime: r.timeSeconds,
           finalIsSAT: r.isSAT ?? false,
@@ -104,25 +110,26 @@ export default function Finals() {
       .filter(Boolean);
   }, [finalResults, bestScores, duosMeta]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function validateForm() {
+  function validateForm(): number | null {
     if (currentForm.cattle === null) {
       toast('Selecione a quantidade de bois.', 'error');
-      return false;
+      return null;
     }
-    const t = Number(currentForm.time);
-    if (!currentForm.time || isNaN(t) || t <= 0 || t > MAX_PASS_TIME_SECONDS) {
-      setTimeError(`Tempo inválido (máximo ${MAX_PASS_TIME_SECONDS}s)`);
-      return false;
+    const t = parsePassTime(currentForm.time, maxPassTimeSeconds);
+    if (t === null) {
+      setTimeError(`Tempo inválido (máximo ${maxPassTimeSeconds}s)`);
+      return null;
     }
     setTimeError('');
-    return true;
+    return t;
   }
 
   function saveFinalResult(isSAT = false) {
-    if (!currentDuo) return;
-    if (!isSAT && !validateForm()) return;
+    if (!currentDuo || isFinished) return;
+    const validTime = isSAT ? SAT_TIME_SECONDS : validateForm();
+    if (validTime === null) return;
     const c = isSAT ? 0 : currentForm.cattle!;
-    const t = isSAT ? SAT_TIME_SECONDS : Number(currentForm.time);
+    const t = validTime;
     addFinalResult(currentDuo.duoId, activeTab, c, t, isSAT, currentForm.calledCattle ?? undefined);
     setForms({ ...forms, [activeTab]: emptyForm() });
     setTimeError('');
@@ -140,7 +147,60 @@ export default function Finals() {
     if (field === 'time') setTimeError('');
   }
 
-  const partialsFiltered = partials.filter((p) => p?.bracket === activeTab);
+  const partialsFiltered = partials
+    .filter((p) => p?.bracket === activeTab)
+    .sort((a, b) =>
+      compareByScore(
+        { cattleCount: a!.finalCattle, timeSeconds: a!.finalTime },
+        { cattleCount: b!.finalCattle, timeSeconds: b!.finalTime }
+      )
+    );
+
+  // Empates na classificação da final (mesmos bois e tempo): o regulamento decide.
+  const finalTieIds = new Set(
+    findTieGroups(
+      partialsFiltered.map((p) => ({ duoId: p!.duoId, cattleCount: p!.finalCattle, timeSeconds: p!.finalTime }))
+    ).flat()
+  );
+
+  // Mesmo competidor em duas duplas finalistas do bracket ativo (parceiros diferentes).
+  const activeFinalistIds = (activeTab === '1D' ? finalists.finalists1D : finalists.finalists2D).map((f) => f.duoId);
+  const riderConflicts = findRiderConflicts(activeFinalistIds, duosMeta);
+
+  function startEditFinal(p: NonNullable<(typeof partials)[number]>) {
+    setEditing({
+      id: p.resultId,
+      cattle: p.finalIsSAT ? '' : String(p.finalCattle),
+      time: p.finalIsSAT ? '' : String(p.finalTime),
+      calledCattle: p.calledCattle != null ? String(p.calledCattle) : '',
+      isSAT: p.finalIsSAT,
+    });
+  }
+
+  function saveEditFinal() {
+    if (!editing || isFinished) return;
+    const called = editing.calledCattle === '' ? undefined : Math.trunc(Number(editing.calledCattle));
+    if (called !== undefined && (!(called >= 0) || called > 9)) { toast('Boi cantado deve ser de 0 a 9.', 'error'); return; }
+    if (editing.isSAT) {
+      updateFinalResult(editing.id, 0, SAT_TIME_SECONDS, called, true);
+    } else {
+      const c = Math.trunc(Number(editing.cattle));
+      if (editing.cattle === '' || !(c >= 0) || c > 10) { toast('Informe a quantidade de bois (0–10).', 'error'); return; }
+      const t = parsePassTime(editing.time, maxPassTimeSeconds);
+      if (t === null) { toast(`Tempo inválido (máximo ${maxPassTimeSeconds}s)`, 'error'); return; }
+      updateFinalResult(editing.id, c, t, called, false);
+    }
+    setEditing(null);
+    toast('Resultado da final atualizado!', 'success');
+  }
+
+  function removeFinal(p: NonNullable<(typeof partials)[number]>) {
+    if (isFinished) return;
+    if (!window.confirm(`Excluir a passada da final de ${p.label}? A dupla volta para a fila.`)) return;
+    removeFinalResult(p.resultId);
+    setEditing(null);
+    toast('Passada da final excluída.', 'info');
+  }
 
   // Líder atual do bracket e o tempo que a dupla atual precisa bater. Usa o
   // mesmo agregado oficial da final (getFinalAggregates → aggregateFinals), que
@@ -171,9 +231,7 @@ export default function Finals() {
   ];
 
   function handleExportFinalPng() {
-    const sorted = [...partialsFiltered].sort(
-      (a, b) => (b?.finalCattle ?? 0) - (a?.finalCattle ?? 0) || (a?.finalTime ?? 0) - (b?.finalTime ?? 0)
-    );
+    const sorted = partialsFiltered;
     const rows = sorted.map((p, idx) => ({
       cells: [
         idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : String(idx + 1),
@@ -182,7 +240,7 @@ export default function Finals() {
         p?.group ?? '',
         p?.calledCattle != null ? String(p.calledCattle) : '—',
         String(p?.qualiCattle ?? ''),
-        formatTime(p?.qualiTime ?? 0, (p?.qualiTime ?? 0) >= SAT_TIME_SECONDS),
+        formatTime(p?.qualiTime ?? 0, p?.qualiIsSAT),
         String(p?.finalCattle ?? ''),
         formatTime(p?.finalTime ?? 0, p?.finalIsSAT),
       ],
@@ -267,6 +325,24 @@ export default function Finals() {
         ))}
       </div>
 
+      {(riderConflicts.size > 0 || finalTieIds.size > 0) && (
+        <div className="mb-4 flex flex-col gap-2">
+          {riderConflicts.size > 0 && (
+            <div role="alert" className="p-3 rounded-lg bg-hay-50 border border-hay-200 text-xs text-hay-800">
+              Competidor(es) em mais de uma dupla finalista {activeTab}:{' '}
+              {Array.from(riderConflicts.entries())
+                .map(([riderId, duoIds]) => `${competitors.find((c) => c.id === riderId)?.name ?? riderId} (${duoIds.length} duplas)`)
+                .join(', ')}. Confira o regulamento (troca de cavalo / limite de passadas na final).
+            </div>
+          )}
+          {finalTieIds.size > 0 && (
+            <div role="alert" className="p-3 rounded-lg bg-hay-50 border border-hay-200 text-xs text-hay-800">
+              Há duplas empatadas (mesmos bois e tempo) na final {activeTab}. Aplique o desempate do regulamento e corrija o resultado.
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-5">
         {/* Entry form */}
         {!isFinished && <div className="md:col-span-1 lg:col-span-2 flex flex-col gap-4">
@@ -278,7 +354,7 @@ export default function Finals() {
                 <div className="flex gap-2 mt-1">
                   <GroupBadge group={currentDuo.group} />
                   <span className="text-xs text-rope-400">
-                    Qualif.: {currentDuo.cattleCount} bois / {formatTime(currentDuo.timeSeconds, currentDuo.timeSeconds >= SAT_TIME_SECONDS)}
+                    Qualif.: {currentDuo.cattleCount} bois / {formatTime(currentDuo.timeSeconds, currentDuo.isSAT)}
                   </span>
                 </div>
               </div>
@@ -344,7 +420,7 @@ export default function Finals() {
                   <li key={entry.duoId} className="px-4 py-2.5 flex items-center gap-2">
                     <span className="text-rope-400 text-xs w-5">{i + 1}.</span>
                     <span className="text-rope-700 text-sm flex-1 truncate">{entry.label}</span>
-                    <span className="text-xs text-rope-400">{entry.cattleCount}b / {formatTime(entry.timeSeconds)}</span>
+                    <span className="text-xs text-rope-400">{entry.cattleCount}b / {formatTime(entry.timeSeconds, entry.isSAT)}</span>
                   </li>
                 ))}
               </ul>
@@ -378,25 +454,55 @@ export default function Finals() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-dust-100">
-                  {partialsFiltered
-                    .sort((a, b) => {
-                      if (!a || !b) return 0;
-                      return b.finalCattle - a.finalCattle || a.finalTime - b.finalTime;
-                    })
-                    .map((p, idx) => (
-                      <tr key={p?.duoId} className={idx === 0 ? 'bg-hay-50' : 'hover:bg-dust-50 transition-colors'}>
+                  {partialsFiltered.map((p, idx) => {
+                    if (!p) return null;
+                    const isEditing = editing?.id === p.resultId && !isFinished;
+                    const inputCls = 'w-14 px-1.5 py-1 border border-hay-400 rounded text-xs text-center focus:outline-none disabled:bg-dust-100';
+                    return (
+                      <tr key={p.resultId} className={idx === 0 ? 'bg-hay-50' : 'hover:bg-dust-50 transition-colors'}>
                         <td className="px-3 py-2.5 text-rope-400 text-xs font-semibold">
                           {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}
                         </td>
-                        <td className="px-3 py-2.5 text-center text-rope-400 text-xs font-mono">{p?.passNumber ?? '—'}</td>
-                        <td className="px-3 py-2.5 font-medium text-rope-800 text-xs max-w-[120px] truncate">{p?.label}</td>
-                        <td className="px-3 py-2.5 text-center text-rope-500 text-xs">{p?.calledCattle ?? '—'}</td>
-                        <td className="px-3 py-2.5 text-center text-rope-600 text-xs hidden sm:table-cell">{p?.qualiCattle}</td>
-                        <td className="px-3 py-2.5 text-center text-rope-600 text-xs hidden sm:table-cell">{formatTime(p?.qualiTime ?? 0, (p?.qualiTime ?? 0) >= SAT_TIME_SECONDS)}</td>
-                        <td className="px-3 py-2.5 text-center font-semibold text-rope-800 text-xs">{p?.finalCattle}</td>
-                        <td className="px-3 py-2.5 text-center text-rope-600 text-xs">{formatTime(p?.finalTime ?? 0, p?.finalIsSAT)}</td>
+                        <td className="px-3 py-2.5 text-center text-rope-400 text-xs font-mono">{p.passNumber ?? '—'}</td>
+                        <td className="px-3 py-2.5 font-medium text-rope-800 text-xs max-w-[120px] truncate">
+                          {p.label}
+                          {finalTieIds.has(p.duoId) && (
+                            <span className="ml-1 text-[10px] font-semibold text-brand-500" title="Empate em bois e tempo — aplicar o desempate do regulamento">EMPATE</span>
+                          )}
+                        </td>
+                        {isEditing && editing ? (
+                          <>
+                            <td className="px-1.5 py-1.5"><input type="number" min={0} max={9} value={editing.calledCattle} onChange={(e) => setEditing({ ...editing, calledCattle: e.target.value })} className={inputCls} /></td>
+                            <td className="hidden sm:table-cell" />
+                            <td className="hidden sm:table-cell" />
+                            <td className="px-1.5 py-1.5"><input type="number" min={0} max={10} step={1} disabled={editing.isSAT} value={editing.isSAT ? '' : editing.cattle} onChange={(e) => setEditing({ ...editing, cattle: e.target.value })} className={inputCls} /></td>
+                            <td className="px-1.5 py-1.5">
+                              <div className="flex items-center gap-1">
+                                <input type="number" min={0.01} step={0.01} disabled={editing.isSAT} placeholder={editing.isSAT ? 'SAT' : ''} value={editing.isSAT ? '' : editing.time} onChange={(e) => setEditing({ ...editing, time: e.target.value })} className={inputCls} />
+                                <label className="flex items-center gap-0.5 text-[10px] text-rope-500"><input type="checkbox" checked={editing.isSAT} onChange={(e) => setEditing({ ...editing, isSAT: e.target.checked })} />SAT</label>
+                                <button onClick={saveEditFinal} aria-label="Salvar correção" className="px-1.5 py-0.5 bg-pasture-600 text-white text-xs rounded">✓</button>
+                                <button onClick={() => setEditing(null)} className="px-1.5 py-0.5 bg-dust-300 text-rope-600 text-xs rounded">✕</button>
+                                <button onClick={() => removeFinal(p)} title="Excluir passada (a dupla volta para a fila)" className="px-1.5 py-0.5 text-brand-500 text-xs rounded hover:bg-brand-500/10">🗑</button>
+                              </div>
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-3 py-2.5 text-center text-rope-500 text-xs">{p.calledCattle ?? '—'}</td>
+                            <td className="px-3 py-2.5 text-center text-rope-600 text-xs hidden sm:table-cell">{p.qualiCattle}</td>
+                            <td className="px-3 py-2.5 text-center text-rope-600 text-xs hidden sm:table-cell">{formatTime(p.qualiTime, p.qualiIsSAT)}</td>
+                            <td className="px-3 py-2.5 text-center font-semibold text-rope-800 text-xs">{p.finalCattle}</td>
+                            <td className="px-3 py-2.5 text-center text-rope-600 text-xs">
+                              {formatTime(p.finalTime, p.finalIsSAT)}
+                              {!isFinished && (
+                                <button onClick={() => startEditFinal(p)} title="Corrigir resultado" aria-label={`Corrigir resultado de ${p.label}`} className="ml-1 p-1 rounded text-rope-400 hover:text-saddle-600 hover:bg-dust-100">✎</button>
+                              )}
+                            </td>
+                          </>
+                        )}
                       </tr>
-                    ))}
+                    );
+                  })}
                 </tbody>
               </table>
               <div className="px-4 py-2 bg-dust-50 border-t border-dust-200 text-xs text-rope-400">

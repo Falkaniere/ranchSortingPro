@@ -21,7 +21,7 @@ import { useToast } from '../../components/ui/Toast';
 export default function PendingDuos() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
-  const { loadCompetition } = useCompetition();
+  const { loadCompetition, flushPendingSaves } = useCompetition();
   const { setDuosMeta } = useResults();
   const toast = useToast();
 
@@ -59,6 +59,9 @@ export default function PendingDuos() {
     if (!user) return;
     setActioningId(reg.id);
     try {
+      // Grava edições locais pendentes ANTES da transação — senão o autosave
+      // posterior sobrescreveria competitors/duos e apagaria a dupla confirmada.
+      await flushPendingSaves();
       await confirmDuoRegistration(reg.id, user.uid);
       setPending((prev) => prev.filter((r) => r.id !== reg.id));
       await refreshCompetition();

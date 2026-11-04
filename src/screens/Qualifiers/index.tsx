@@ -6,8 +6,8 @@ import { useToast } from '../../components/ui/Toast';
 import { useSubscription } from '../../hooks/useSubscription';
 import { PassResult, DuoScore, normalizeSAT, SAT_TIME_SECONDS } from 'core/models/PassResult';
 import { DuoGroup } from 'core/models/Duo';
-import { compareByScore } from 'core/logic/scoring';
-import { MAX_PASS_TIME_SECONDS } from '../../core/constants';
+import { compareByScore, findCutoffTie } from 'core/logic/scoring';
+import { parsePassTime } from '../../core/constants';
 import { exportToExcel } from 'utils/exportExcel';
 import { exportResultsToPng } from 'utils/exportPng';
 import { formatTime } from 'utils/formatTime';
@@ -36,12 +36,16 @@ interface RankingTableProps {
   setEditTime: (v: string) => void;
   saveEdit: (duoId: string) => void;
   startEdit: (row: PartialRow) => void;
+  editSAT: boolean;
+  setEditSAT: (v: boolean) => void;
+  removeRow: (row: PartialRow) => void;
+  tiedIds: Set<string>;
 }
 
 const RankingTable = React.memo(function RankingTable({
   rows, title, isFinished, editingId, setEditingId,
   editCalledCattle, setEditCalledCattle, editCattle, setEditCattle,
-  editTime, setEditTime, saveEdit, startEdit,
+  editTime, setEditTime, saveEdit, startEdit, editSAT, setEditSAT, removeRow, tiedIds,
 }: RankingTableProps) {
   return (
     <div>
@@ -66,22 +70,31 @@ const RankingTable = React.memo(function RankingTable({
               <tr key={p.duoId} className="hover:bg-dust-50 transition-colors">
                 <td className="px-3 py-2 text-rope-400 text-xs">{idx + 1}</td>
                 <td className="px-3 py-2 text-center text-rope-400 text-xs font-mono">{p.passNumber}</td>
-                <td className="px-3 py-2 font-medium text-rope-800 text-xs max-w-[140px] truncate">{p.duoLabel}</td>
+                <td className="px-3 py-2 font-medium text-rope-800 text-xs max-w-[140px] truncate">
+                  {p.duoLabel}
+                  {tiedIds.has(p.duoId) && (
+                    <span className="ml-1 text-[10px] font-semibold text-brand-500" title="Empate na linha de corte da final — aplicar o desempate do regulamento">EMPATE</span>
+                  )}
+                </td>
                 {editingId === p.duoId && !isFinished ? (
                   <>
                     <td className="px-2 py-1.5">
                       <input type="number" min={0} max={9} value={editCalledCattle ?? ''} onChange={(e) => setEditCalledCattle(e.target.value ? Number(e.target.value) : null)} className="w-14 px-2 py-1 border border-hay-400 rounded text-sm text-center focus:outline-none" />
                     </td>
                     <td className="px-2 py-1.5">
-                      <input type="number" min={0} max={10} value={editCattle ?? ''} onChange={(e) => setEditCattle(e.target.value ? Number(e.target.value) : null)} className="w-14 px-2 py-1 border border-hay-400 rounded text-sm text-center focus:outline-none" />
+                      <input type="number" min={0} max={10} step={1} disabled={editSAT} value={editSAT ? '' : (editCattle ?? '')} onChange={(e) => setEditCattle(e.target.value ? Math.trunc(Number(e.target.value)) : null)} className="w-14 px-2 py-1 border border-hay-400 rounded text-sm text-center focus:outline-none disabled:bg-dust-100" />
                     </td>
                     <td className="px-2 py-1.5">
-                      <input type="number" min={0.01} step={0.01} value={editTime} onChange={(e) => setEditTime(e.target.value)} className="w-20 px-2 py-1 border border-hay-400 rounded text-sm text-center focus:outline-none" />
+                      <input type="number" min={0.01} step={0.01} disabled={editSAT} placeholder={editSAT ? 'SAT' : ''} value={editSAT ? '' : editTime} onChange={(e) => setEditTime(e.target.value)} className="w-20 px-2 py-1 border border-hay-400 rounded text-sm text-center focus:outline-none disabled:bg-dust-100" />
                     </td>
                     <td className="px-2 py-1.5">
-                      <div className="flex gap-1">
-                        <button onClick={() => saveEdit(p.duoId)} className="px-2 py-1 bg-pasture-600 text-white text-xs rounded hover:bg-pasture-700">✓</button>
+                      <div className="flex gap-1 items-center">
+                        <label className="flex items-center gap-0.5 text-[10px] text-rope-500" title="Sem Aproveitamento Técnico">
+                          <input type="checkbox" checked={editSAT} onChange={(e) => setEditSAT(e.target.checked)} />SAT
+                        </label>
+                        <button onClick={() => saveEdit(p.duoId)} aria-label="Salvar correção" className="px-2 py-1 bg-pasture-600 text-white text-xs rounded hover:bg-pasture-700">✓</button>
                         <button onClick={() => setEditingId(null)} className="px-2 py-1 bg-dust-300 text-rope-600 text-xs rounded hover:bg-dust-400">✕</button>
+                        <button onClick={() => removeRow(p)} title="Excluir passada (a dupla volta para a fila)" className="px-2 py-1 text-brand-500 text-xs rounded hover:bg-brand-500/10">🗑</button>
                       </div>
                     </td>
                   </>
@@ -92,7 +105,7 @@ const RankingTable = React.memo(function RankingTable({
                     <td className="px-3 py-2 text-center text-rope-600 text-xs">{formatTime(p.timeSeconds, p.isSAT)}</td>
                     {!isFinished && (
                       <td className="px-3 py-2 text-center">
-                        <button onClick={() => startEdit(p)} className="p-1.5 rounded text-rope-400 hover:text-saddle-600 hover:bg-dust-100 transition-colors">
+                        <button onClick={() => startEdit(p)} title="Corrigir resultado" aria-label={`Corrigir resultado de ${p.duoLabel}`} className="p-1.5 rounded text-rope-400 hover:text-saddle-600 hover:bg-dust-100 transition-colors">
                           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                         </button>
                       </td>
@@ -114,9 +127,12 @@ export default function Qualifiers() {
   const { isPro } = useSubscription();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const toast = useToast();
-  const { addQualifierResult, updateQualifierResult, results, duosMeta } = useResults();
-  const { duos: compDuos, advanceStatus, competition } = useCompetition();
-  const isFinished = competition?.status === 'finished';
+  const { addQualifierResult, updateQualifierResult, removeQualifierResult, results, duosMeta } = useResults();
+  const { duos: compDuos, advanceStatus, competition, maxPassTimeSeconds } = useCompetition();
+  const status = competition?.status;
+  // A qualificatória só é editável antes da Final: depois disso os finalistas
+  // já foram definidos e mudar uma passada trocaria quem está na final.
+  const isFinished = status === 'final' || status === 'finished';
 
   const [cattle, setCattle] = useState<number | null>(null);
   const [calledCattle, setCalledCattle] = useState<number | null>(null);
@@ -128,6 +144,7 @@ export default function Qualifiers() {
   const [editCattle, setEditCattle] = useState<number | null>(null);
   const [editCalledCattle, setEditCalledCattle] = useState<number | null>(null);
   const [editTime, setEditTime] = useState('');
+  const [editSAT, setEditSAT] = useState(false);
 
   const [selectDuoOpen, setSelectDuoOpen] = useState(false);
   const [overrideDuoId, setOverrideDuoId] = useState<string | null>(null);
@@ -157,36 +174,50 @@ export default function Qualifiers() {
         cattleCount: n.cattleCount,
         timeSeconds: n.timeSeconds,
         isSAT: r.isSAT,
+        doublePrincipiante: duo?.doublePrincipiante,
         calledCattle: r.calledCattle,
       };
     })
     .sort((a, b) => compareByScore(a, b));
 
   // Separação para regra de ranking 2D
+  // Empate na linha de corte da final (1D geral e 2D): o app não decide — avisa.
+  const cutoff = competition?.finalsCutoff ?? 10;
+  const tiedIds = new Set<string>([
+    ...findCutoffTie(partials, cutoff),
+    ...findCutoffTie(partials.filter((p) => p.group === '2D' || p.doublePrincipiante), cutoff),
+  ]);
+
   const partials1D = partials.filter((p) => p.group === '1D');
   const partials2D = partials.filter((p) => p.group === '2D');
   const show2D = partials2D.length > 0;
 
-  function validateForm() {
+  function validateForm(): number | null {
     if (cattle === null) {
       toast('Selecione a quantidade de bois.', 'error');
-      return false;
+      return null;
     }
-    const t = Number(timeSeconds);
-    if (!timeSeconds || isNaN(t) || t <= 0 || t > MAX_PASS_TIME_SECONDS) {
-      setTimeError(`Tempo inválido (máximo ${MAX_PASS_TIME_SECONDS}s)`);
-      return false;
+    const t = parsePassTime(timeSeconds, maxPassTimeSeconds);
+    if (t === null) {
+      setTimeError(`Tempo inválido (máximo ${maxPassTimeSeconds}s)`);
+      return null;
     }
     setTimeError('');
-    return true;
+    return t;
   }
 
   function saveQualifierResult(isSAT = false) {
-    if (!currentDuo) return;
-    if (!isSAT && !validateForm()) return;
+    if (!currentDuo || isFinished) return;
+    const validTime = isSAT ? SAT_TIME_SECONDS : validateForm();
+    if (validTime === null) return;
 
     const c = isSAT ? 0 : cattle!;
-    const t = isSAT ? SAT_TIME_SECONDS : Number(timeSeconds);
+    const t = validTime;
+    // Primeira passada lançada: a prova sai de "inscrições abertas" (draft),
+    // o que fecha novas inscrições pelo portal do competidor.
+    if (status === 'draft') {
+      advanceStatus('qualifier').catch(() => toast('Não foi possível atualizar o status da prova.', 'warning'));
+    }
 
     addQualifierResult(currentDuo.id, c, t, isSAT, calledCattle ?? undefined);
     setCattle(null);
@@ -199,18 +230,35 @@ export default function Qualifiers() {
 
   function startEdit(row: PartialRow) {
     setEditingId(row.duoId);
-    setEditCattle(row.cattleCount);
+    setEditSAT(!!row.isSAT);
+    // Passada SAT: começa com os campos vazios (o 120 s do SAT não é um tempo real).
+    setEditCattle(row.isSAT ? null : row.cattleCount);
     setEditCalledCattle(row.calledCattle ?? null);
-    setEditTime(row.timeSeconds.toString());
+    setEditTime(row.isSAT ? '' : row.timeSeconds.toString());
   }
 
   function saveEdit(duoId: string) {
-    if (editCattle === null) { toast('Selecione a quantidade de bois', 'error'); return; }
-    const t = Number(editTime);
-    if (isNaN(t) || t <= 0 || t > MAX_PASS_TIME_SECONDS) { toast(`Tempo inválido (máximo ${MAX_PASS_TIME_SECONDS}s)`, 'error'); return; }
-    updateQualifierResult(duoId, editCattle, t, editCalledCattle ?? undefined);
+    if (isFinished) return;
+    if (editSAT) {
+      updateQualifierResult(duoId, 0, SAT_TIME_SECONDS, editCalledCattle ?? undefined, true);
+      setEditingId(null);
+      toast('Resultado atualizado (SAT).', 'success');
+      return;
+    }
+    if (editCattle === null || editCattle < 0 || editCattle > 10) { toast('Informe a quantidade de bois (0–10)', 'error'); return; }
+    const t = parsePassTime(editTime, maxPassTimeSeconds);
+    if (t === null) { toast(`Tempo inválido (máximo ${maxPassTimeSeconds}s)`, 'error'); return; }
+    updateQualifierResult(duoId, editCattle, t, editCalledCattle ?? undefined, false);
     setEditingId(null);
     toast('Resultado atualizado!', 'success');
+  }
+
+  function removeRow(row: PartialRow) {
+    if (isFinished) return;
+    if (!window.confirm(`Excluir a passada de ${row.duoLabel}? A dupla volta para a fila.`)) return;
+    removeQualifierResult(row.duoId);
+    setEditingId(null);
+    toast('Passada excluída.', 'info');
   }
 
   const allRegistered = pendingDuos.length === 0 && duos.length > 0;
@@ -474,6 +522,22 @@ export default function Qualifiers() {
             </div>
           </Modal>
 
+          {(status === 'final' || tiedIds.size > 0) && (
+            <div className="md:col-span-2 lg:col-span-5 flex flex-col gap-2">
+              {status === 'final' && (
+                <div className="p-3 rounded-lg bg-dust-50 border border-dust-200 text-xs text-rope-600">
+                  Qualificatória encerrada — os finalistas já foram definidos, por isso as passadas não podem mais ser alteradas.
+                </div>
+              )}
+              {tiedIds.size > 0 && (
+                <div role="alert" className="p-3 rounded-lg bg-hay-50 border border-hay-200 text-xs text-hay-800">
+                  Empate na linha de corte da final (top {cutoff}): duplas marcadas com EMPATE têm mesmos bois e tempo.
+                  Aplique o desempate do regulamento (ex.: passada extra) e corrija o resultado antes de ir para a Final.
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Results table */}
           <Card className={isFinished ? 'md:col-span-2 lg:col-span-5' : 'md:col-span-1 lg:col-span-3'} title={`Parciais (${partials.length})`} noPadding>
             {partials.length === 0 ? (
@@ -494,6 +558,10 @@ export default function Qualifiers() {
                   setEditTime={setEditTime}
                   saveEdit={saveEdit}
                   startEdit={startEdit}
+                  editSAT={editSAT}
+                  setEditSAT={setEditSAT}
+                  removeRow={removeRow}
+                  tiedIds={tiedIds}
                 />
 
                 {show2D && (
@@ -511,6 +579,10 @@ export default function Qualifiers() {
                     setEditTime={setEditTime}
                     saveEdit={saveEdit}
                     startEdit={startEdit}
+                    editSAT={editSAT}
+                    setEditSAT={setEditSAT}
+                    removeRow={removeRow}
+                    tiedIds={tiedIds}
                   />
                 )}
               </div>

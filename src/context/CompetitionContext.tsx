@@ -7,7 +7,7 @@ import React, {
 import { Competitor } from '../core/models/Competidor';
 import { Duo } from '../core/models/Duo';
 import { PassResult } from '../core/models/PassResult';
-import { DEFAULT_FINALS_CUTOFF } from '../core/constants';
+import { DEFAULT_FINALS_CUTOFF, resolveMaxPassTime } from '../core/constants';
 import {
   Competition,
   CompetitionStatus,
@@ -22,6 +22,12 @@ interface CompetitionContextValue {
   numRounds: number;
   finalsCutoff: number;
   isSaving: boolean;
+  /** Última gravação falhou (ex.: sem internet); re-tentativa automática em andamento. */
+  saveError: boolean;
+  /** Grava agora tudo que estiver pendente (rejeita se falhar). */
+  flushPendingSaves: () => Promise<void>;
+  /** Limite de tempo por passada desta prova (segundos). */
+  maxPassTimeSeconds: number;
   loadCompetition: (c: Competition) => void;
   clearCompetition: () => void;
   setCompetitors: (c: Competitor[]) => void;
@@ -44,10 +50,12 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
 
   const persist = useCallback(async (id: string, patch: Partial<Competition>) => {
     await updateCompetition(id, patch);
-    setCompetition((prev) => (prev ? { ...prev, ...patch } : prev));
+    // Só aplica no estado se ainda for a mesma prova (o flush de uma prova
+    // anterior pode terminar depois de trocar de prova).
+    setCompetition((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
   }, []);
 
-  const { isSaving, save: debouncedSave, flushNow, cancelPending } =
+  const { isSaving, saveError, save: debouncedSave, flushNow, flushPending } =
     useDebouncedFirestoreSave<Competition>({ persist });
 
   const save = useCallback(
@@ -56,23 +64,24 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
   );
 
   const loadCompetition = useCallback((c: Competition) => {
-    // Cancel any pending save for the previous competition.
-    cancelPending();
+    // Grava o que estiver pendente (inclusive da prova anterior) em vez de
+    // descartar — descartar perdia a última passada lançada.
+    flushPending().catch(() => undefined);
     setCompetition(c);
     setCompetitorsState(c.competitors ?? []);
     setDuosState(c.duos ?? []);
     setNumRoundsState(c.numRounds ?? 1);
     setFinalsCutoffState(c.finalsCutoff ?? DEFAULT_FINALS_CUTOFF);
-  }, [cancelPending]);
+  }, [flushPending]);
 
   const clearCompetition = useCallback(() => {
-    cancelPending();
+    flushPending().catch(() => undefined);
     setCompetition(null);
     setCompetitorsState([]);
     setDuosState([]);
     setNumRoundsState(1);
     setFinalsCutoffState(DEFAULT_FINALS_CUTOFF);
-  }, [cancelPending]);
+  }, [flushPending]);
 
   const setCompetitors = useCallback((c: Competitor[]) => {
     setCompetitorsState(c);
@@ -109,6 +118,9 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
         numRounds,
         finalsCutoff,
         isSaving,
+        saveError,
+        flushPendingSaves: flushPending,
+        maxPassTimeSeconds: resolveMaxPassTime(competition),
         loadCompetition,
         clearCompetition,
         setCompetitors,

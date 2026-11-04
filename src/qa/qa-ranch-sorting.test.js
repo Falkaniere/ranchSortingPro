@@ -1,32 +1,21 @@
 /**
- * Bateria de QA — regras de Ranch Sorting (ver docs/regras-ranch-sorting-brasil.md).
- *
- * Testes normais = comportamento correto verificado.
- * `knownBug(id, nome, fn)` = defeito CONFIRMADO: `fn` descreve o comportamento
- * esperado e hoje FALHA. O teste passa enquanto o bug existir e fica vermelho
- * quando alguém corrigir — aí basta trocar por `it(...)`.
+ * Bateria de QA — regras de Ranch Sorting (ver docs/regras-ranch-sorting-brasil.md
+ * e docs/qa-ranch-sorting-relatorio.md). Os IDs entre colchetes ([Q-01], [P-04]...)
+ * referem-se aos achados do relatório — cada um tem um teste de regressão.
  */
 import { normalizeSAT, SAT_TIME_SECONDS } from 'core/models/PassResult';
-import { compareByScore, buildBestQualifierScorePerDuo, standingsFromScores } from 'core/logic/scoring';
-import { selectFinalists, aggregateFinals, computeTimeToBeat } from 'core/logic/finals';
+import { compareByScore, buildBestQualifierScorePerDuo, findCutoffTie, findTieGroups, isTie } from 'core/logic/scoring';
+import { selectFinalists, aggregateFinals, computeTimeToBeat, findRiderConflicts, pendingFinalPasses } from 'core/logic/finals';
 import { generateUniqueDuos } from 'core/logic/pairing';
 import { canPair, computeDuoGroup, isDoublePrincipiante, duoKeyFromRiders } from 'core/models/Duo';
-import { normalizeCategory } from 'core/models/Competidor';
-import { MAX_PASS_TIME_SECONDS } from 'core/constants';
+import { normalizeCategory, parseCategory } from 'core/models/Competidor';
+import {
+  DEFAULT_MAX_PASS_TIME_SECONDS, MAX_PASS_TIME_LIMIT, resolveMaxPassTime, parsePassTime, sanitizeNumRounds, roundPassTime,
+} from 'core/constants';
+import { buildImportedDuos, parseDuoGroup } from 'utils/importDuos';
+import { newId } from 'utils/uuid';
 import { normalizeName, nameSimilarity } from 'utils/nameNormalization';
 import { formatTime } from 'utils/formatTime';
-
-function knownBug(id, name, fn) {
-  it(`[BUG ${id}] ${name}`, () => {
-    let passed = true;
-    try {
-      fn();
-    } catch (e) {
-      passed = false;
-    }
-    if (passed) throw new Error(`Bug ${id} parece corrigido — converta para it(...)`);
-  });
-}
 
 const q = (id, duoId, cattleCount, timeSeconds, extra = {}) => ({
   id, duoId, stage: 'Qualifier', cattleCount, timeSeconds, ...extra,
@@ -50,10 +39,8 @@ describe('Ranking (R3, R5)', () => {
     expect(n.cattleCount).toBe(0);
     expect(n.timeSeconds).toBe(SAT_TIME_SECONDS);
   });
-  it('SAT fica abaixo de passada com 0 bois e tempo válido? (0 bois + tempo menor ranqueia ACIMA do SAT)', () => {
-    const sat = { cattleCount: 0, timeSeconds: SAT_TIME_SECONDS };
-    const zero = { cattleCount: 0, timeSeconds: 30 };
-    expect(compareByScore(zero, sat)).toBeLessThan(0); // comportamento atual aceitável
+  it('SAT fica abaixo de qualquer passada com 1+ boi', () => {
+    expect(compareByScore({ cattleCount: 1, timeSeconds: 89 }, { cattleCount: 0, timeSeconds: SAT_TIME_SECONDS })).toBeLessThan(0);
   });
   it('melhor passada por dupla: mantém a melhor entre várias', () => {
     const best = buildBestQualifierScorePerDuo(
@@ -71,18 +58,36 @@ describe('Ranking (R3, R5)', () => {
     expect(best.get('ghost').group).toBe('1D');
   });
 
-  knownBug('Q-01', 'empate total (bois e tempo iguais) não tem desempate determinístico/explícito', () => {
-    // Esperado: regra de desempate (ex.: run-off ou critério definido). Hoje compareByScore retorna 0.
-    expect(compareByScore({ duoId: 'a', cattleCount: 8, timeSeconds: 30.1 }, { duoId: 'b', cattleCount: 8, timeSeconds: 30.1 })).not.toBe(0);
+  it('[Q-01] empate total é detectado (isTie / findTieGroups) para o regulamento decidir', () => {
+    expect(isTie({ cattleCount: 8, timeSeconds: 30.1 }, { cattleCount: 8, timeSeconds: 30.1 })).toBe(true);
+    const sorted = [
+      { duoId: 'a', cattleCount: 9, timeSeconds: 20 },
+      { duoId: 'b', cattleCount: 8, timeSeconds: 30 },
+      { duoId: 'c', cattleCount: 8, timeSeconds: 30 },
+      { duoId: 'd', cattleCount: 0, timeSeconds: 10 },
+      { duoId: 'e', cattleCount: 0, timeSeconds: 120 },
+    ];
+    expect(findTieGroups(sorted)).toEqual([['b', 'c'], ['d', 'e']]);
   });
-  knownBug('Q-02', 'corte do top X em empate na fronteira é arbitrário (depende da ordem de inserção)', () => {
-    const a = new Map([['a', { duoId: 'a', group: '1D', cattleCount: 8, timeSeconds: 30 }], ['b', { duoId: 'b', group: '1D', cattleCount: 8, timeSeconds: 30 }]]);
-    const b = new Map([['b', { duoId: 'b', group: '1D', cattleCount: 8, timeSeconds: 30 }], ['a', { duoId: 'a', group: '1D', cattleCount: 8, timeSeconds: 30 }]]);
-    expect(selectFinalists(a, 1).finalists1D[0].duoId).toBe(selectFinalists(b, 1).finalists1D[0].duoId);
+  it('[Q-02] empate na linha de corte é sinalizado (findCutoffTie) em vez de decidido ao acaso', () => {
+    const st = [
+      { duoId: 'a', cattleCount: 10, timeSeconds: 20 },
+      { duoId: 'b', cattleCount: 8, timeSeconds: 30 },
+      { duoId: 'c', cattleCount: 8, timeSeconds: 30 },
+      { duoId: 'd', cattleCount: 7, timeSeconds: 30 },
+    ];
+    expect(findCutoffTie(st, 2).sort()).toEqual(['b', 'c']);
+    expect(findCutoffTie(st, 3)).toEqual([]); // c (dentro) x d (fora) não empatam
+    expect(findCutoffTie(st, 1)).toEqual([]);
+    expect(findCutoffTie(st, 10)).toEqual([]);
   });
-  knownBug('Q-03', '0 bois com tempo curto ranqueia acima de 0 bois SAT/maior tempo — tempo não deveria valer com 0 bois', () => {
-    // Regra prática: 0 bois = "sem pontuação"; todos empatam. Hoje 0 bois/5s > 0 bois/60s.
+  it('[Q-03] com 0 bois o tempo não diferencia (0 bois/5s empata com 0 bois/60s e com SAT)', () => {
     expect(compareByScore({ cattleCount: 0, timeSeconds: 5 }, { cattleCount: 0, timeSeconds: 60 })).toBe(0);
+    expect(compareByScore({ cattleCount: 0, timeSeconds: 5 }, { cattleCount: 0, timeSeconds: SAT_TIME_SECONDS })).toBe(0);
+  });
+  it('melhor passada mantém o flag SAT para exibição', () => {
+    const best = buildBestQualifierScorePerDuo([q('1', 'a', 0, 0, { isSAT: true })], meta([['a', '1D']]));
+    expect(best.get('a').isSAT).toBe(true);
   });
 });
 
@@ -133,20 +138,37 @@ describe('Seleção de finalistas e final (R8)', () => {
     expect(computeTimeToBeat({ finalCattle: 9, finalTimeSeconds: 31 })).toMatchObject({ cattleToBeat: 9, targetTimeSeconds: 31 });
   });
 
-  knownBug('F-01', 'aggregateFinals não aplica desempate: empate total na final mantém ordem de inserção', () => {
-    const agg1 = aggregateFinals(scores, [f('1', 'a', '1D', 8, 30), f('2', 'b', '1D', 8, 30)]);
-    const agg2 = aggregateFinals(scores, [f('2', 'b', '1D', 8, 30), f('1', 'a', '1D', 8, 30)]);
-    expect(agg1.map((e) => e.duoId)).toEqual(agg2.map((e) => e.duoId));
+  it('[F-01] empate na final é detectável com findTieGroups sobre o agregado', () => {
+    const agg = aggregateFinals(scores, [f('1', 'a', '1D', 8, 30), f('2', 'b', '1D', 8, 30), f('3', 'c', '1D', 9, 40)]);
+    const rows = agg.map((e) => ({ duoId: e.duoId, cattleCount: e.finalCattle, timeSeconds: e.finalTimeSeconds }));
+    expect(rows[0].duoId).toBe('c');
+    expect(findTieGroups(rows)).toEqual([['a', 'b']]);
   });
-  knownBug('F-02', 'mesmo competidor em duas duplas finalistas não é detectado (conflito de cavalo/descanso)', () => {
-    // duplas "a_b" e "a_c" têm o competidor a. Nenhuma API sinaliza isso.
-    const s = new Map([
-      ['a_b', { duoId: 'a_b', group: '1D', cattleCount: 10, timeSeconds: 20 }],
-      ['a_c', { duoId: 'a_c', group: '1D', cattleCount: 9, timeSeconds: 20 }],
-    ]);
-    const { finalists1D } = selectFinalists(s, 2);
-    const riders = finalists1D.flatMap((d) => d.duoId.split('_'));
-    expect(new Set(riders).size).toBe(riders.length); // esperado: sem repetição (ou aviso)
+  it('final: 0 bois empatam independentemente do tempo; SAT marcado', () => {
+    const agg = aggregateFinals(scores, [f('1', 'a', '1D', 0, 10), f('2', 'b', '1D', 0, 5, { isSAT: true }), f('3', 'c', '1D', 1, 59)]);
+    expect(agg[0].duoId).toBe('c');
+    expect(agg.find((e) => e.duoId === 'b').finalIsSAT).toBe(true);
+  });
+  it('[F-02] competidor em duas duplas finalistas é detectado (findRiderConflicts)', () => {
+    const duos = [
+      { id: 'd1', riderOneId: 'ana', riderTwoId: 'bia' },
+      { id: 'd2', riderOneId: 'ana', riderTwoId: 'cia' },
+      { id: 'd3', riderOneId: 'dan', riderTwoId: 'eva' },
+    ];
+    const c = findRiderConflicts(['d1', 'd2', 'd3'], duos);
+    expect(Array.from(c.keys())).toEqual(['ana']);
+    expect(c.get('ana')).toEqual(['d1', 'd2']);
+    expect(findRiderConflicts(['d1', 'd3'], duos).size).toBe(0);
+  });
+  it('[M-07] pendingFinalPasses lista finalistas sem passada em cada bracket (inclui legado sem bracket)', () => {
+    const sel = {
+      finalists1D: [{ duoId: 'a', group: '1D' }, { duoId: 'x', group: '2D' }],
+      finalists2D: [{ duoId: 'x', group: '2D' }, { duoId: 'y', group: '2D' }],
+    };
+    const legacy = { id: 'l', duoId: 'y', stage: 'Final', cattleCount: 5, timeSeconds: 30 }; // sem bracket → 2D
+    const r = pendingFinalPasses(sel, [f('1', 'x', '1D', 9, 30), legacy]);
+    expect(r.pending1D).toEqual(['a']);
+    expect(r.pending2D).toEqual(['x']);
   });
 });
 
@@ -177,12 +199,19 @@ describe('Categorias e composição de dupla (R6)', () => {
     expect(normalizeCategory({})).toBe('Aberta');
   });
 
-  knownBug('C-01', 'categoria desconhecida vira "Aberta" silenciosamente (ex.: "3D", "Feminino", typo)', () => {
-    // Um typo em planilha transforma o competidor em Aberta e pode bloquear pareamentos (Aberta+Aberta).
-    expect(normalizeCategory('Priincipiante')).not.toBe('Aberta');
+  it('[C-01] categoria não reconhecida é reportada (parseCategory → null) em vez de virar Aberta em silêncio', () => {
+    expect(parseCategory('Priincipiante')).toBeNull();
+    expect(parseCategory('Feminino')).toBeNull();
+    expect(parseCategory('')).toBeNull();
+    expect(normalizeCategory('Feminino')).toBe('Aberta'); // fallback legado preservado
   });
-  knownBug('C-02', 'categoria "Aberta" com sufixo/acentos ("Aberta " / "ABERTA 1D") — OK, mas "Principiante 2D" vira Aberta', () => {
-    expect(normalizeCategory('Principiante 2D')).toBe('Principiante');
+  it('[C-02] variações com sufixo/acentos são reconhecidas', () => {
+    expect(parseCategory('Principiante 2D')).toBe('Principiante');
+    expect(parseCategory('ABERTA 1D')).toBe('Aberta');
+    expect(parseCategory('Amador Light')).toBe('Light');
+    expect(parseCategory('Amador 19')).toBe('19');
+    expect(parseCategory('Iniciante')).toBe('Principiante');
+    expect(parseCategory('Open')).toBe('Aberta');
   });
 });
 
@@ -241,31 +270,38 @@ describe('Sorteio de duplas (R6, R7)', () => {
     expect(generateUniqueDuos(mk(4), { rngSeed: 1, passesPerCompetitor: 0 }).duos).toEqual([]);
   });
 
-  knownBug('P-01', 'Aberta+Aberta isolado (2 competidores Aberta) → mensagem de erro enganosa ("reduza as passadas")', () => {
-    let msg = '';
-    try { generateUniqueDuos([comp('a', 'Aberta'), comp('b', 'Aberta')], { rngSeed: 1, passesPerCompetitor: 1 }); } catch (e) { msg = e.message; }
-    expect(msg).toMatch(/Aberta/); // esperado: mencionar a incompatibilidade de categoria
+  it('[P-01] só Abertas → erro explicando a incompatibilidade Aberta+Aberta', () => {
+    expect(() => generateUniqueDuos([comp('a', 'Aberta'), comp('b', 'Aberta')], { rngSeed: 1, passesPerCompetitor: 1 })).toThrow(/Aberta/);
   });
-  knownBug('P-02', 'muitas Abertas: sorteio falha por completo em vez de gerar o máximo possível + aviso', () => {
-    // 5 Abertas + 1 Light, 2 passadas: cada Aberta só pode parear com a Light (que tem no máx 2).
-    const cs = [...Array.from({ length: 5 }, (_, i) => comp(`a${i}`, 'Aberta')), comp('l', 'Light')];
-    const out = generateUniqueDuos(cs, { rngSeed: 1, passesPerCompetitor: 2 });
-    expect(out.duos.length).toBeGreaterThan(0);
+  it('[P-02] muitas Abertas: gera o máximo possível, sem Aberta+Aberta, e avisa quem ficou com menos passadas', () => {
+    for (const [nA, nL, p] of [[5, 1, 2], [4, 2, 2], [6, 3, 3]]) {
+      const cs = [...Array.from({ length: nA }, (_, i) => comp(`a${i}`, 'Aberta')), ...Array.from({ length: nL }, (_, i) => comp(`l${i}`, 'Light'))];
+      const out = generateUniqueDuos(cs, { rngSeed: 1, passesPerCompetitor: p });
+      expect(out.duos.length).toBeGreaterThan(0);
+      out.duos.forEach((d) => expect(d.riderOneId.startsWith('a') && d.riderTwoId.startsWith('a')).toBe(false));
+      expect(new Set(out.duos.map((d) => d.id)).size).toBe(out.duos.length);
+      count(out.duos).forEach((v) => expect(v).toBeLessThanOrEqual(p));
+      expect(out.warnings.join(' ')).toMatch(/menos passadas/);
+    }
   });
-  knownBug('P-03', 'competidores com nomes iguais/ids duplicados não são detectados no sorteio', () => {
+  it('[P-03] id de competidor repetido → erro; nome repetido → aviso', () => {
     const dup = [comp('x', 'Light', 'Ana'), comp('x', 'Light', 'Ana'), comp('y', 'Light', 'Bia'), comp('z', 'Light', 'Cia')];
-    expect(() => generateUniqueDuos(dup, { rngSeed: 1, passesPerCompetitor: 1 })).toThrow();
+    expect(() => generateUniqueDuos(dup, { rngSeed: 1, passesPerCompetitor: 1 })).toThrow(/duplicado/);
+    const sameName = [comp('1', 'Light', 'Ana'), comp('2', 'Light', 'ANA '), comp('3', 'Light', 'Bia'), comp('4', 'Light', 'Cia')];
+    const out = generateUniqueDuos(sameName, { rngSeed: 1, passesPerCompetitor: 1 });
+    expect(out.warnings.join(' ')).toMatch(/Nomes repetidos/);
   });
-  knownBug('P-04', 'passadas fracionárias (ex.: 1.5) travam o sorteio em laço infinito — falta Number.isInteger (Dashboard também não trunca numRounds)', () => {
-    // Executar generateUniqueDuos(..., {passesPerCompetitor: 1.5}) trava o processo (verificado manualmente),
-    // por isso a checagem aqui é estática.
-    const fs = require('fs');
-    const src = fs.readFileSync('src/core/logic/pairing.ts', 'utf8');
-    expect(src).toMatch(/Number\.isInteger/);
+  it('[P-04] passadas fracionárias/NaN → erro imediato (antes travava em laço infinito)', () => {
+    expect(() => generateUniqueDuos(mk(6), { rngSeed: 1, passesPerCompetitor: 1.5 })).toThrow(/inteiro/);
+    expect(() => generateUniqueDuos(mk(6), { rngSeed: 1, passesPerCompetitor: NaN })).toThrow(/inteiro/);
   });
-  knownBug('P-05', 'passadas diferentes por competidor (regra "passa extra") não suportado, erro genérico', () => {
-    const cs = mk(6).map((c, i) => ({ ...c, passes: i === 0 ? 3 : 2 }));
-    expect(() => generateUniqueDuos(cs, { rngSeed: 1 })).not.toThrow();
+  it('[P-04] sanitizeNumRounds (campo do Dashboard) sempre devolve inteiro 1..50', () => {
+    expect(sanitizeNumRounds('1.5')).toBe(1);
+    expect(sanitizeNumRounds('3.9')).toBe(3);
+    expect(sanitizeNumRounds('')).toBe(1);
+    expect(sanitizeNumRounds('abc')).toBe(1);
+    expect(sanitizeNumRounds('999')).toBe(50);
+    expect(sanitizeNumRounds('-2')).toBe(1);
   });
 });
 
@@ -284,11 +320,96 @@ describe('Utilitários', () => {
     expect(formatTime(120, true)).toBe('SAT');
   });
 
-  knownBug('U-01', 'normalizeName apaga nomes só com caracteres não-latinos (vira vazio → todos "iguais")', () => {
-    expect(normalizeName('李雷')).not.toBe('');
+  it('[U-01] normalizeName preserva letras não latinas', () => {
+    expect(normalizeName('李雷')).toBe('李雷');
+    expect(normalizeName('Ñandú')).toBe('nandu');
   });
-  knownBug('U-02', 'limite de tempo (90s) diverge do SAT (120s) e não é configurável por prova (padrão BR = 60s)', () => {
-    expect(MAX_PASS_TIME_SECONDS).toBeLessThan(SAT_TIME_SECONDS);
-    expect(MAX_PASS_TIME_SECONDS).toBe(60);
+  it('[U-02] limite de tempo por prova: padrão 60 s, legado 90 s, faixa saneada, nunca acima do SAT', () => {
+    expect(DEFAULT_MAX_PASS_TIME_SECONDS).toBe(60);
+    expect(resolveMaxPassTime({})).toBe(90);
+    expect(resolveMaxPassTime(null)).toBe(90);
+    expect(resolveMaxPassTime({ maxPassTimeSeconds: 60 })).toBe(60);
+    expect(resolveMaxPassTime({ maxPassTimeSeconds: 999 })).toBe(MAX_PASS_TIME_LIMIT);
+    expect(resolveMaxPassTime({ maxPassTimeSeconds: 1 })).toBe(10);
+    expect(resolveMaxPassTime({ maxPassTimeSeconds: '60' })).toBe(90);
+    expect(MAX_PASS_TIME_LIMIT).toBeLessThanOrEqual(SAT_TIME_SECONDS);
+  });
+  it('[B-02] parsePassTime: arredonda a centésimos, aceita vírgula, respeita o limite', () => {
+    expect(parsePassTime('30.004', 60)).toBe(30);
+    expect(parsePassTime('30,456', 60)).toBe(30.46);
+    expect(parsePassTime('60', 60)).toBe(60);
+    expect(parsePassTime('60.01', 60)).toBeNull();
+    expect(parsePassTime('0', 60)).toBeNull();
+    expect(parsePassTime('0.001', 60)).toBeNull();
+    expect(parsePassTime('', 60)).toBeNull();
+    expect(parsePassTime('abc', 60)).toBeNull();
+    expect(parsePassTime('-5', 60)).toBeNull();
+    expect(roundPassTime(12.345)).toBe(12.35);
+  });
+  it('[B-04] newId funciona sem crypto.randomUUID (HTTP em rede local)', () => {
+    const orig = global.crypto;
+    try {
+      Object.defineProperty(global, 'crypto', { value: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = i * 7; return a; } }, configurable: true });
+      expect(newId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      Object.defineProperty(global, 'crypto', { value: undefined, configurable: true });
+      const a = newId();
+      expect(a).toMatch(/^[0-9a-f-]{36}$/);
+      expect(newId()).not.toBe(a);
+    } finally {
+      Object.defineProperty(global, 'crypto', { value: orig, configurable: true });
+    }
+  });
+});
+
+// ───────────────────────────── Importação de duplas ─────────────────────────────
+describe('[A-05] Importação de duplas (Excel/PDF)', () => {
+  const existing = [
+    comp('ana', 'Aberta', 'Ana Souza'),
+    comp('bia', 'Principiante', 'Bia Lima'),
+    comp('cid', 'Light', 'Cid Reis'),
+  ];
+  it('parseDuoGroup aceita variações e rejeita lixo', () => {
+    expect(parseDuoGroup('1d')).toBe('1D');
+    expect(parseDuoGroup(' D2 ')).toBe('2D');
+    expect(parseDuoGroup('Dupla 2D')).toBe('2D');
+    expect(parseDuoGroup(1)).toBe('1D');
+    expect(parseDuoGroup('3D')).toBeNull();
+    expect(parseDuoGroup('')).toBeNull();
+    expect(parseDuoGroup(undefined)).toBeNull();
+  });
+  it('casa competidores por nome normalizado, deriva o grupo das categorias e usa id estável', () => {
+    const out = buildImportedDuos([{ name1: 'ana souza', name2: 'BIA LIMA', group: '1D', passNumber: 4 }], existing);
+    expect(out.newCompetitors).toEqual([]);
+    expect(out.duos[0]).toMatchObject({ id: duoKeyFromRiders('ana', 'bia'), group: '2D', passNumber: 4, doublePrincipiante: false });
+    expect(out.warnings.join(' ')).toMatch(/pelas categorias é 2D/);
+  });
+  it('par repetido, mesma pessoa dos dois lados e nome faltando são ignorados com aviso (sem derrubar o resto)', () => {
+    const out = buildImportedDuos([
+      { name1: 'Ana Souza', name2: 'Cid Reis', group: '1D' },
+      { name1: 'Cid Reis', name2: 'Ana Souza', group: '1D' },
+      { name1: 'Ana Souza', name2: 'ana souza', group: '1D' },
+      { name1: 'Ana Souza', name2: '', group: '1D' },
+    ], existing);
+    expect(out.duos).toHaveLength(1);
+    expect(out.warnings).toHaveLength(3);
+  });
+  it('cria competidores novos uma única vez e respeita o grupo do arquivo (2D → um Principiante)', () => {
+    const out = buildImportedDuos([
+      { name1: 'Zé', name2: 'Lia', group: '2D' },
+      { name1: 'Zé', name2: 'Cid Reis', group: null },
+    ], existing);
+    expect(out.newCompetitors.map((c) => c.name)).toEqual(['Zé', 'Lia']);
+    expect(out.duos[0].group).toBe('2D');
+    expect(computeDuoGroup(out.newCompetitors[0].category, out.newCompetitors[1].category)).toBe('2D');
+    expect(out.duos[1].group).toBe('1D');
+    expect(out.warnings.join(' ')).toMatch(/não reconhecida/);
+    expect(out.duos.every((d) => d.group === '1D' || d.group === '2D')).toBe(true);
+  });
+  it('passNumber padrão segue a ordem do arquivo', () => {
+    const out = buildImportedDuos([
+      { name1: 'Ana Souza', name2: 'Cid Reis', group: '1D' },
+      { name1: 'Bia Lima', name2: 'Cid Reis', group: '2D' },
+    ], existing);
+    expect(out.duos.map((d) => d.passNumber)).toEqual([1, 2]);
   });
 });

@@ -69,10 +69,14 @@ export interface DuoScore {
   doublePrincipiante?: boolean;
   cattleCount: number;
   timeSeconds: number;
+  /** A passada que gerou este placar foi SAT (exibir "SAT" em vez do tempo). */
+  isSAT?: boolean;
 }
 
 /**
- * Tempo padrão atribuído a passadas SAT (Sem Aproveitamento Técnico).
+ * Tempo-sentinela atribuído a passadas SAT (Sem Aproveitamento Técnico).
+ * É sempre >= ao maior limite de passada configurável (ver MAX_PASS_TIME_LIMIT).
+ * Para saber se uma passada é SAT use o flag `isSAT`, nunca compare o tempo.
  */
 export const SAT_TIME_SECONDS = 120;
 
