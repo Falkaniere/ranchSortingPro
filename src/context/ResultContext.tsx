@@ -7,6 +7,7 @@ import {
   aggregateFinals,
   FinalsSelection,
   FinalAggregationEntry,
+  FinalScoringOptions,
 } from 'core/logic/finals';
 import { newId } from 'utils/uuid';
 
@@ -85,8 +86,8 @@ interface ResultsContextValue {
   /** Seleção de finalistas conforme regras (core/logic/finals) */
   getFinalists: (topN?: number) => FinalsSelection;
 
-  /** Agregados finais (qualificatória + final), com totais */
-  getFinalAggregates: () => FinalAggregationEntry[];
+  /** Classificação da final (final zerada, ou média qualif + final conforme `options`). */
+  getFinalAggregates: (options?: FinalScoringOptions) => FinalAggregationEntry[];
 }
 
 const ResultsContext = createContext<ResultsContextValue | undefined>(
@@ -231,9 +232,9 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
   // -----------------------------
   //  FINAL AGGREGATES (core/logic/finals)
   // -----------------------------
-  const getFinalAggregates = useCallback((): FinalAggregationEntry[] => {
+  const getFinalAggregates = useCallback((options?: FinalScoringOptions): FinalAggregationEntry[] => {
     const best = getBestQualifierScores();
-    return aggregateFinals(best, finalResults);
+    return aggregateFinals(best, finalResults, options);
   }, [getBestQualifierScores, finalResults]);
 
   const value: ResultsContextValue = {

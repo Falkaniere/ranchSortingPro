@@ -5,7 +5,7 @@ import { useCompetition } from '../../context/CompetitionContext';
 import { useToast } from '../../components/ui/Toast';
 import { useSubscription } from '../../hooks/useSubscription';
 import { PassResult, SAT_TIME_SECONDS } from 'core/models/PassResult';
-import { formatTime } from 'utils/formatTime';
+import { formatTime, formatCattle } from 'utils/formatTime';
 import { Duo, DuoGroup } from 'core/models/Duo';
 import { exportToExcel } from 'utils/exportExcel';
 import { parsePassTime } from '../../core/constants';
@@ -40,7 +40,8 @@ export default function Finals() {
   const { isPro } = useSubscription();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const { getFinalists, getBestQualifierScores, getFinalAggregates, addFinalResult, updateFinalResult, removeFinalResult, finalResults, duosMeta } = useResults();
-  const { competition, competitors, maxPassTimeSeconds } = useCompetition();
+  const { competition, competitors, maxPassTimeSeconds, finalScoring, setFinalIncludesQualifier } = useCompetition();
+  const useAverage = !!finalScoring.includeQualifier;
   const isFinished = competition?.status === 'finished';
 
   const finalists = useMemo(() => getFinalists(competition?.finalsCutoff), [getFinalists, competition?.finalsCutoff]);
@@ -84,6 +85,13 @@ export default function Finals() {
   const currentDuo = pendingActive[0] ?? null;
   const currentForm = forms[activeTab];
 
+  // Placar oficial (final zerada ou média qualif + final), por dupla+bracket.
+  const aggregates = useMemo(() => getFinalAggregates(finalScoring), [getFinalAggregates, finalScoring]);
+  const scoreByKey = useMemo(
+    () => new Map(aggregates.map((e) => [`${e.duoId}:${e.bracket}`, e])),
+    [aggregates]
+  );
+
   const partials = useMemo(() => {
     return finalResults
       .filter((r) => r.stage === 'Final')
@@ -105,10 +113,12 @@ export default function Finals() {
           finalTime: r.timeSeconds,
           finalIsSAT: r.isSAT ?? false,
           calledCattle: r.calledCattle,
+          scoreCattle: scoreByKey.get(`${r.duoId}:${r.bracket ?? duo.group}`)?.scoreCattle ?? r.cattleCount,
+          scoreTime: scoreByKey.get(`${r.duoId}:${r.bracket ?? duo.group}`)?.scoreTimeSeconds ?? r.timeSeconds,
         };
       })
       .filter(Boolean);
-  }, [finalResults, bestScores, duosMeta]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [finalResults, bestScores, duosMeta, scoreByKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function validateForm(): number | null {
     if (currentForm.cattle === null) {
@@ -151,15 +161,15 @@ export default function Finals() {
     .filter((p) => p?.bracket === activeTab)
     .sort((a, b) =>
       compareByScore(
-        { cattleCount: a!.finalCattle, timeSeconds: a!.finalTime },
-        { cattleCount: b!.finalCattle, timeSeconds: b!.finalTime }
+        { cattleCount: a!.scoreCattle, timeSeconds: a!.scoreTime },
+        { cattleCount: b!.scoreCattle, timeSeconds: b!.scoreTime }
       )
     );
 
   // Empates na classificação da final (mesmos bois e tempo): o regulamento decide.
   const finalTieIds = new Set(
     findTieGroups(
-      partialsFiltered.map((p) => ({ duoId: p!.duoId, cattleCount: p!.finalCattle, timeSeconds: p!.finalTime }))
+      partialsFiltered.map((p) => ({ duoId: p!.duoId, cattleCount: p!.scoreCattle, timeSeconds: p!.scoreTime }))
     ).flat()
   );
 
@@ -206,17 +216,34 @@ export default function Finals() {
   // mesmo agregado oficial da final (getFinalAggregates → aggregateFinals), que
   // já ordena por total (mais bois, depois menor tempo) e normaliza passadas SAT.
   const bracketLeader = useMemo(() => {
-    const leader = getFinalAggregates().find((e) => e.bracket === activeTab);
+    const leader = aggregates.find((e) => e.bracket === activeTab);
     if (!leader) return null;
     const duo = duosMeta.find((d: Duo) => d.id === leader.duoId);
     return {
       label: duo?.label ?? leader.duoId,
-      finalCattle: leader.finalCattle,
-      finalTimeSeconds: leader.finalTimeSeconds,
+      scoreCattle: leader.scoreCattle,
+      scoreTimeSeconds: leader.scoreTimeSeconds,
     };
-  }, [getFinalAggregates, activeTab, duosMeta]);
+  }, [aggregates, activeTab, duosMeta]);
 
-  const timeToBeat = currentDuo ? computeTimeToBeat(bracketLeader) : null;
+  const timeToBeat = currentDuo
+    ? computeTimeToBeat(
+        bracketLeader,
+        useAverage
+          ? { cattleCount: currentDuo.cattleCount, timeSeconds: currentDuo.isSAT ? maxPassTimeSeconds : currentDuo.timeSeconds }
+          : null
+      )
+    : null;
+
+  function handleToggleAverage(value: boolean) {
+    if (isFinished) return;
+    if (finalResults.length > 0 && !window.confirm(
+      value
+        ? 'Passar a classificar a final pela MÉDIA (qualificatória + final)? A classificação atual será recalculada.'
+        : 'Voltar a classificar só pela passada da final (final zerada)? A classificação atual será recalculada.'
+    )) return;
+    setFinalIncludesQualifier(value);
+  }
 
   const FINAL_COLUMNS = [
     { header: '#', width: 36, align: 'center' as const },
@@ -228,6 +255,7 @@ export default function Finals() {
     { header: 'Q.TEMPO', width: 64, align: 'center' as const },
     { header: 'F.BOIS', width: 52, align: 'center' as const },
     { header: 'F.TEMPO', width: 64, align: 'center' as const },
+    ...(useAverage ? [{ header: 'MÉDIA', width: 96, align: 'center' as const }] : []),
   ];
 
   function handleExportFinalPng() {
@@ -243,6 +271,7 @@ export default function Finals() {
         formatTime(p?.qualiTime ?? 0, p?.qualiIsSAT),
         String(p?.finalCattle ?? ''),
         formatTime(p?.finalTime ?? 0, p?.finalIsSAT),
+        ...(useAverage ? [`${formatCattle(p?.scoreCattle ?? 0)}b · ${formatTime(p?.scoreTime ?? 0)}`] : []),
       ],
       highlight: idx < 3,
       isSAT: p?.finalIsSAT ?? false,
@@ -278,9 +307,12 @@ export default function Finals() {
                           Grupo: p?.group,
                           'Boi Cantado': p?.calledCattle ?? '',
                           'Bois Qualif.': p?.qualiCattle,
-                          'Tempo Qualif.': p?.qualiTime?.toFixed(2),
+                          'Tempo Qualif.': p?.qualiIsSAT ? 'SAT' : p?.qualiTime?.toFixed(2),
                           'Bois Final': p?.finalCattle,
-                          'Tempo Final': p?.finalTime?.toFixed(2),
+                          'Tempo Final': p?.finalIsSAT ? 'SAT' : p?.finalTime?.toFixed(2),
+                          ...(useAverage
+                            ? { 'Média Bois': p?.scoreCattle, 'Média Tempo': p?.scoreTime?.toFixed(2) }
+                            : {}),
                         })),
                         `Resultados_Finais_${activeTab}`
                       );
@@ -303,6 +335,26 @@ export default function Finals() {
           </div>
         }
       />
+
+      <label className="flex items-start gap-3 mb-4 p-3 rounded-lg bg-white border border-dust-300 w-fit max-w-full cursor-pointer select-none">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-checked={useAverage}
+          checked={useAverage}
+          disabled={isFinished}
+          onChange={(e) => handleToggleAverage(e.target.checked)}
+          className="mt-0.5 w-4 h-4 rounded border-dust-400 text-saddle-600 focus:ring-hay-400"
+        />
+        <span>
+          <span className="text-sm font-medium text-rope-800 block">Contar classificatória para média final</span>
+          <span className="text-xs text-rope-500 block">
+            {useAverage
+              ? 'Ligado: a classificação da final é a média entre a melhor passada da qualificatória e a passada da final.'
+              : 'Desligado: final zerada — vale só a passada da final.'}
+          </span>
+        </span>
+      </label>
 
       {/* Tabs — 2D primeiro, mas 1D livre para consulta a qualquer momento */}
       <div className="flex gap-0 mb-5 bg-white rounded-xl border border-dust-300 p-1 w-fit">
@@ -451,6 +503,7 @@ export default function Finals() {
                     <th className="px-3 py-2.5 text-center text-xs font-semibold text-rope-500 uppercase hidden sm:table-cell">Q.T</th>
                     <th className="px-3 py-2.5 text-center text-xs font-semibold text-rope-500 uppercase">F.B</th>
                     <th className="px-3 py-2.5 text-center text-xs font-semibold text-rope-500 uppercase">F.T</th>
+                    {useAverage && <th className="px-3 py-2.5 text-center text-xs font-semibold text-rope-500 uppercase">Média</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-dust-100">
@@ -485,6 +538,7 @@ export default function Finals() {
                                 <button onClick={() => removeFinal(p)} title="Excluir passada (a dupla volta para a fila)" className="px-1.5 py-0.5 text-brand-500 text-xs rounded hover:bg-brand-500/10">🗑</button>
                               </div>
                             </td>
+                            {useAverage && <td />}
                           </>
                         ) : (
                           <>
@@ -498,6 +552,11 @@ export default function Finals() {
                                 <button onClick={() => startEditFinal(p)} title="Corrigir resultado" aria-label={`Corrigir resultado de ${p.label}`} className="ml-1 p-1 rounded text-rope-400 hover:text-saddle-600 hover:bg-dust-100">✎</button>
                               )}
                             </td>
+                            {useAverage && (
+                              <td className="px-3 py-2.5 text-center text-xs font-semibold text-saddle-700">
+                                {formatCattle(p.scoreCattle)}b · {formatTime(p.scoreTime)}
+                              </td>
+                            )}
                           </>
                         )}
                       </tr>
@@ -506,7 +565,7 @@ export default function Finals() {
                 </tbody>
               </table>
               <div className="px-4 py-2 bg-dust-50 border-t border-dust-200 text-xs text-rope-400">
-                B.C = Boi Cantado · Q.B = Bois Qualif. · F.B = Bois Final · F.T = Tempo Final
+                B.C = Boi Cantado · Q.B = Bois Qualif. · F.B = Bois Final · F.T = Tempo Final{useAverage && ' · Média = (Qualif. + Final) ÷ 2, SAT conta como tempo máximo'}
               </div>
             </div>
           )}

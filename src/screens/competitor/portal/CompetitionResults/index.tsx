@@ -2,13 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { getCompetition, Competition } from '../../../../services/firebase/competitions';
 import { buildBestQualifierScorePerDuo } from '../../../../core/logic/scoring';
-import { aggregateFinals } from '../../../../core/logic/finals';
+import { aggregateFinals, finalScoringOptions } from '../../../../core/logic/finals';
+import { resolveMaxPassTime } from '../../../../core/constants';
 import { Card } from '../../../../components/ui/Card';
 import { GroupBadge } from '../../../../components/ui/Badge';
 import { Spinner } from '../../../../components/ui/Spinner';
 import { EmptyState } from '../../../../components/ui/EmptyState';
 import { Button } from '../../../../components/ui/Button';
-import { formatTime } from '../../../../utils/formatTime';
+import { formatTime, formatCattle } from '../../../../utils/formatTime';
 
 export default function CompetitionResults() {
   const { competitionId } = useParams<{ competitionId: string }>();
@@ -63,7 +64,8 @@ export default function CompetitionResults() {
     competition.duos.map((d) => [d.id, { group: d.group, doublePrincipiante: d.doublePrincipiante }])
   );
   const bestQual = buildBestQualifierScorePerDuo(competition.qualifierResults, duoMetaById);
-  const aggregates = aggregateFinals(bestQual, competition.finalResults);
+  const scoring = finalScoringOptions(competition, resolveMaxPassTime(competition));
+  const aggregates = aggregateFinals(bestQual, competition.finalResults, scoring);
 
   const results1D = aggregates.filter((a) => a.bracket === '1D');
   const results2D = aggregates.filter((a) => a.bracket === '2D');
@@ -86,7 +88,9 @@ export default function CompetitionResults() {
         </Button>
         <div>
           <h2 className="font-serif font-bold text-rope-800 text-xl">{competition.name}</h2>
-          <p className="text-rope-400 text-sm">Resultado final</p>
+          <p className="text-rope-400 text-sm">
+            Resultado final{scoring.includeQualifier ? ' — média qualificatória + final' : ''}
+          </p>
         </div>
       </div>
 
@@ -120,10 +124,12 @@ export default function CompetitionResults() {
                         <GroupBadge group={row.group} />
                       </td>
                       <td className="px-4 py-2.5 text-center font-semibold text-rope-700">
-                        {row.finalCattle}
+                        {scoring.includeQualifier ? formatCattle(row.scoreCattle) : row.finalCattle}
                       </td>
                       <td className="px-4 py-2.5 text-center text-rope-600">
-                        {formatTime(row.finalTimeSeconds, row.finalIsSAT)}
+                        {scoring.includeQualifier
+                          ? formatTime(row.scoreTimeSeconds)
+                          : formatTime(row.finalTimeSeconds, row.finalIsSAT)}
                       </td>
                     </tr>
                   ))}

@@ -32,6 +32,8 @@ function setCompetition(status, extra = {}) {
     competitors: [],
     duos,
     maxPassTimeSeconds: extra.maxPassTimeSeconds ?? 60,
+    finalScoring: { includeQualifier: !!extra.finalIncludesQualifier, satTimeSeconds: extra.maxPassTimeSeconds ?? 60 },
+    setFinalIncludesQualifier: jest.fn(),
     advanceStatus: jest.fn().mockResolvedValue(undefined),
     persistQualifierResults: jest.fn(),
     persistFinalResults: jest.fn(),
@@ -164,6 +166,66 @@ describe('Final', () => {
     fireEvent.click(screen.getByRole('button', { name: /Categoria 1D/ }));
     // e_f é a pior → corre primeiro; card da dupla atual mostra "SAT"
     expect(screen.getByText(/Qualif\.: 0 bois \/ SAT/)).toBeInTheDocument();
+  });
+});
+
+describe('Final — toggle "contar classificatória para média final"', () => {
+  // a_b: qualif 9b/30s, final 7b/40s → média 8b/35s
+  // c_d: qualif 8b/30s, final 8b/20s → média 8b/25s
+  const quals = [q('a_b', 9, 30), q('c_d', 8, 30), q('e_f', 7, 30)];
+  const finals = [fin('a_b', 7, 40), fin('c_d', 8, 20)];
+  const order = () => screen.getAllByRole('row').slice(1).map((r) => (r.textContent.includes('Ana') ? 'a_b' : 'c_d'));
+
+  it('desligado: ordena pela passada da final; ligar pede confirmação e grava na prova', () => {
+    setCompetition('final');
+    renderWith(<Finals />, { qualifiers: quals, finals });
+    fireEvent.click(screen.getByRole('button', { name: /Categoria 1D/ }));
+    expect(order()).toEqual(['c_d', 'a_b']);
+    expect(screen.queryByRole('columnheader', { name: 'Média' })).toBeNull();
+
+    const toggle = screen.getByRole('switch', { name: /Contar classificatória para média final/ });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(window.confirm).toHaveBeenCalled();
+    expect(mockCompetition.setFinalIncludesQualifier).toHaveBeenCalledWith(true);
+  });
+
+  it('ligado: mostra a coluna Média e ordena pela média', () => {
+    setCompetition('final', { finalIncludesQualifier: true });
+    renderWith(<Finals />, { qualifiers: quals, finals });
+    fireEvent.click(screen.getByRole('button', { name: /Categoria 1D/ }));
+    expect(screen.getByRole('columnheader', { name: 'Média' })).toBeInTheDocument();
+    expect(screen.getByText('8b · 25.00s')).toBeInTheDocument();
+    expect(screen.getByText('8b · 35.00s')).toBeInTheDocument();
+    expect(order()).toEqual(['c_d', 'a_b']);
+    expect(screen.getByRole('switch', { name: /Contar classificatória/ })).toBeChecked();
+  });
+
+  it('ligado: muda o vencedor quando a qualificatória pesa', () => {
+    // a_b: qualif 10b/20s + final 6b/30s → 8b/25s · c_d: qualif 6b/30s + final 9b/20s → 7.5b/25s
+    setCompetition('final', { finalIncludesQualifier: true });
+    renderWith(<Finals />, {
+      qualifiers: [q('a_b', 10, 20), q('c_d', 6, 30), q('e_f', 5, 30)],
+      finals: [fin('a_b', 6, 30), fin('c_d', 9, 20)],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Categoria 1D/ }));
+    expect(order()).toEqual(['a_b', 'c_d']);
+    expect(screen.getByText('7.5b · 25.00s')).toBeInTheDocument();
+  });
+
+  it('prova encerrada: toggle desabilitado', () => {
+    setCompetition('finished', { finalIncludesQualifier: true });
+    renderWith(<Finals />, { qualifiers: quals, finals });
+    expect(screen.getByRole('switch', { name: /Contar classificatória/ })).toBeDisabled();
+  });
+
+  it('Resultados finais respeitam o modo média', () => {
+    setCompetition('final', { finalIncludesQualifier: true });
+    renderWith(<FinalResults />, { qualifiers: [q('a_b', 10, 20), q('c_d', 6, 30)], finals: [fin('a_b', 6, 30), fin('c_d', 9, 20)] });
+    expect(screen.getByText(/classificação pela média qualificatória \+ final/)).toBeInTheDocument();
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('Ana & Bia');
+    expect(rows[0]).toHaveTextContent('8b · 25.00s');
   });
 });
 

@@ -39,6 +39,11 @@ export interface Competition {
    * Ausente em provas antigas → 90 s (ver resolveMaxPassTime).
    */
   maxPassTimeSeconds?: number;
+  /**
+   * Classificação da final: false/ausente = final zerada (vale só a passada da
+   * final); true = média entre a melhor passada da qualificatória e a da final.
+   */
+  finalIncludesQualifier?: boolean;
   /** Valor da inscrição em reais (BRL). Opcional. */
   entryFee?: number;
   /** Chave PIX para pagamento da inscrição. Opcional. */
@@ -86,6 +91,7 @@ function toCompetition(id: string, data: any): Competition {
       typeof data.maxPassTimeSeconds === 'number' && isFinite(data.maxPassTimeSeconds)
         ? data.maxPassTimeSeconds
         : undefined,
+    finalIncludesQualifier: data.finalIncludesQualifier === true,
     // Coerção defensiva: docs antigos/malformados podem ter tipos inesperados.
     // Consumidores (ex.: entryFee.toLocaleString) sempre recebem number|undefined
     // e string|undefined.

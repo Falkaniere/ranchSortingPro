@@ -5,7 +5,7 @@
  */
 import { normalizeSAT, SAT_TIME_SECONDS } from 'core/models/PassResult';
 import { compareByScore, buildBestQualifierScorePerDuo, findCutoffTie, findTieGroups, isTie } from 'core/logic/scoring';
-import { selectFinalists, aggregateFinals, computeTimeToBeat, findRiderConflicts, pendingFinalPasses } from 'core/logic/finals';
+import { selectFinalists, aggregateFinals, computeTimeToBeat, findRiderConflicts, pendingFinalPasses, finalScoringOptions } from 'core/logic/finals';
 import { generateUniqueDuos } from 'core/logic/pairing';
 import { canPair, computeDuoGroup, isDoublePrincipiante, duoKeyFromRiders } from 'core/models/Duo';
 import { normalizeCategory, parseCategory } from 'core/models/Competidor';
@@ -135,7 +135,7 @@ describe('Seleção de finalistas e final (R8)', () => {
   });
   it('time to beat: sem líder → null; com líder → alvo = líder', () => {
     expect(computeTimeToBeat(null)).toBeNull();
-    expect(computeTimeToBeat({ finalCattle: 9, finalTimeSeconds: 31 })).toMatchObject({ cattleToBeat: 9, targetTimeSeconds: 31 });
+    expect(computeTimeToBeat({ scoreCattle: 9, scoreTimeSeconds: 31 })).toMatchObject({ cattleToBeat: 9, targetTimeSeconds: 31 });
   });
 
   it('[F-01] empate na final é detectável com findTieGroups sobre o agregado', () => {
@@ -411,5 +411,51 @@ describe('[A-05] Importação de duplas (Excel/PDF)', () => {
       { name1: 'Bia Lima', name2: 'Cid Reis', group: '2D' },
     ], existing);
     expect(out.duos.map((d) => d.passNumber)).toEqual([1, 2]);
+  });
+});
+
+// ───────────────────── Final: média qualificatória + final (toggle) ─────────────────────
+describe('Final com "contar classificatória para média final"', () => {
+  const best = new Map([
+    ['a', { duoId: 'a', group: '1D', cattleCount: 10, timeSeconds: 20 }],
+    ['b', { duoId: 'b', group: '1D', cattleCount: 6, timeSeconds: 50 }],
+    ['s', { duoId: 's', group: '1D', cattleCount: 0, timeSeconds: SAT_TIME_SECONDS, isSAT: true }],
+  ]);
+  const finals = [f('1', 'a', '1D', 7, 30), f('2', 'b', '1D', 9, 25), f('3', 's', '1D', 10, 40)];
+
+  it('desligado (padrão): final zerada — vale só a passada da final', () => {
+    const agg = aggregateFinals(best, finals);
+    expect(agg.map((e) => e.duoId)).toEqual(['s', 'b', 'a']);
+    expect(agg[0]).toMatchObject({ scoreCattle: 10, scoreTimeSeconds: 40, qualCattle: 0, qualIsSAT: true });
+  });
+
+  it('ligado: classifica pela média qualif + final; SAT conta como tempo máximo da prova', () => {
+    const agg = aggregateFinals(best, finals, { includeQualifier: true, satTimeSeconds: 60 });
+    // a: (10+7)/2=8.5 bois, (20+30)/2=25s · b: 7.5 bois, 37.5s · s: 5 bois, (60+40)/2=50s
+    expect(agg.map((e) => e.duoId)).toEqual(['a', 'b', 's']);
+    expect(agg[0]).toMatchObject({ scoreCattle: 8.5, scoreTimeSeconds: 25, finalCattle: 7 });
+    expect(agg[2]).toMatchObject({ scoreCattle: 5, scoreTimeSeconds: 50 });
+  });
+
+  it('ligado: SAT na final também usa o tempo máximo na média', () => {
+    const agg = aggregateFinals(best, [f('1', 'a', '1D', 0, 0, { isSAT: true })], { includeQualifier: true, satTimeSeconds: 90 });
+    expect(agg[0]).toMatchObject({ scoreCattle: 5, scoreTimeSeconds: 55, finalIsSAT: true });
+  });
+
+  it('finalScoringOptions lê a prova (ausente = final zerada)', () => {
+    expect(finalScoringOptions(null, 60)).toEqual({ includeQualifier: false, satTimeSeconds: 60 });
+    expect(finalScoringOptions({ finalIncludesQualifier: true }, 90)).toEqual({ includeQualifier: true, satTimeSeconds: 90 });
+  });
+
+  it('tempo a bater no modo média desconta a qualificatória da própria dupla', () => {
+    // Líder com média 8.5b / 25s. Dupla com qualif 9b / 22s precisa na final: 2×8.5−9 = 8 bois em < 2×25−22 = 28s.
+    const t = computeTimeToBeat({ scoreCattle: 8.5, scoreTimeSeconds: 25 }, { cattleCount: 9, timeSeconds: 22 });
+    expect(t).toMatchObject({ average: true, cattleToBeat: 8, targetTimeSeconds: 28, alreadyAhead: false, unreachable: false });
+    // Qualif fraca: precisaria de 2×8.5−5 = 12 bois → inalcançável.
+    expect(computeTimeToBeat({ scoreCattle: 8.5, scoreTimeSeconds: 25 }, { cattleCount: 5, timeSeconds: 30 }).unreachable).toBe(true);
+    // Qualif muito boa: já lidera com qualquer final.
+    expect(computeTimeToBeat({ scoreCattle: 4, scoreTimeSeconds: 40 }, { cattleCount: 10, timeSeconds: 20 }).alreadyAhead).toBe(true);
+    // Empatar os bois exigiria tempo ≤ 0 → precisa de mais bois.
+    expect(computeTimeToBeat({ scoreCattle: 8, scoreTimeSeconds: 15 }, { cattleCount: 8, timeSeconds: 40 }).targetTimeSeconds).toBeLessThanOrEqual(0);
   });
 });

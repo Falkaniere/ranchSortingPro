@@ -29,8 +29,8 @@ function requestFullscreen() {
 }
 
 export default function Announcer() {
-  const { results, finalResults, duosMeta, getFinalists, getFinalAggregates } = useResults();
-  const { competition, duos: compDuos } = useCompetition();
+  const { results, finalResults, duosMeta, getFinalists, getFinalAggregates, getBestQualifierScores } = useResults();
+  const { competition, duos: compDuos, finalScoring, maxPassTimeSeconds } = useCompetition();
 
   const status = competition?.status ?? 'qualifier';
   const allDuos = duosMeta.length > 0 ? duosMeta : compDuos;
@@ -98,13 +98,18 @@ export default function Announcer() {
 
   const bracketLeaderEntry = useMemo(() => {
     if (status !== 'final' || !currentBracket) return null;
-    return getFinalAggregates().find((e) => e.bracket === currentBracket) ?? null;
-  }, [status, currentBracket, getFinalAggregates]);
+    return getFinalAggregates(finalScoring).find((e) => e.bracket === currentBracket) ?? null;
+  }, [status, currentBracket, getFinalAggregates, finalScoring]);
 
   const timeToBeat = useMemo(() => {
     if (status !== 'final' || !currentDuoId) return null;
-    return computeTimeToBeat(bracketLeaderEntry);
-  }, [status, currentDuoId, bracketLeaderEntry]);
+    // Modo média: a meta na final desconta a qualificatória da própria dupla.
+    const own = finalScoring.includeQualifier ? getBestQualifierScores().get(currentDuoId) : null;
+    return computeTimeToBeat(
+      bracketLeaderEntry,
+      own ? { cattleCount: own.cattleCount, timeSeconds: own.isSAT ? maxPassTimeSeconds : own.timeSeconds } : null
+    );
+  }, [status, currentDuoId, bracketLeaderEntry, finalScoring, getBestQualifierScores, maxPassTimeSeconds]);
 
   const leaderLabel = useMemo(() => {
     if (!bracketLeaderEntry) return undefined;

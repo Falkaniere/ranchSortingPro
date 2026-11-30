@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useResults } from 'context/ResultContext';
 import { useCompetition } from '../../context/CompetitionContext';
 import { FinalAggregationEntry, pendingFinalPasses } from 'core/logic/finals';
-import { formatTime } from 'utils/formatTime';
+import { formatTime, formatCattle } from 'utils/formatTime';
 import { useToast } from '../../components/ui/Toast';
 import { exportToExcel } from 'utils/exportExcel';
 import { Button } from '../../components/ui/Button';
@@ -18,10 +18,11 @@ export default function FinalResults() {
   const navigate = useNavigate();
   const toast = useToast();
   const { getFinalAggregates, getFinalists, duosMeta, results: qualifierResults, finalResults } = useResults();
-  const { duos: compDuos, competition, advanceStatus, persistQualifierResults, persistFinalResults } = useCompetition();
+  const { duos: compDuos, competition, advanceStatus, persistQualifierResults, persistFinalResults, finalScoring } = useCompetition();
+  const useAverage = !!finalScoring.includeQualifier;
   const [isFinishing, setIsFinishing] = useState(false);
 
-  const aggregates = getFinalAggregates();
+  const aggregates = getFinalAggregates(finalScoring);
   // Passadas da final que ainda faltam — não deixa encerrar a prova incompleta.
   const { pending1D, pending2D } = pendingFinalPasses(getFinalists(competition?.finalsCutoff), finalResults);
   const pendingCount = pending1D.length + pending2D.length;
@@ -58,6 +59,8 @@ export default function FinalResults() {
       finalCattle: a.finalCattle,
       finalTime: a.finalTimeSeconds,
       finalIsSAT: a.finalIsSAT,
+      scoreCattle: a.scoreCattle,
+      scoreTime: a.scoreTimeSeconds,
     };
   });
 
@@ -110,6 +113,7 @@ export default function FinalResults() {
         Dupla: r.duoLabel,
         Categoria: r.group,
         Bois: r.finalCattle,
+        ...(useAverage ? { 'Média Bois': r.scoreCattle, 'Média Tempo': r.scoreTime.toFixed(2) } : {}),
         'Tempo (s)': r.finalIsSAT ? 'SAT' : r.finalTime.toFixed(2),
       })),
       'Resultados_Finais'
@@ -132,6 +136,7 @@ export default function FinalResults() {
                   <th className="px-4 py-3 text-center text-xs font-semibold text-rope-500 uppercase tracking-wide">Grupo</th>
                   <th className="px-4 py-3 text-center text-xs font-semibold text-rope-500 uppercase tracking-wide">Bois</th>
                   <th className="px-4 py-3 text-center text-xs font-semibold text-rope-500 uppercase tracking-wide">Tempo</th>
+                  {useAverage && <th className="px-4 py-3 text-center text-xs font-semibold text-rope-500 uppercase tracking-wide">Média</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-dust-100">
@@ -154,6 +159,11 @@ export default function FinalResults() {
                     <td className="px-4 py-3 text-center text-rope-600 font-medium">
                       {formatTime(r.finalTime, r.finalIsSAT)}
                     </td>
+                    {useAverage && (
+                      <td className="px-4 py-3 text-center font-semibold text-saddle-700">
+                        {formatCattle(r.scoreCattle)}b · {formatTime(r.scoreTime)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -168,7 +178,7 @@ export default function FinalResults() {
     <div>
       <PageHeader
         title="Resultados Finais"
-        subtitle={`${rows.length} dupla${rows.length !== 1 ? 's' : ''} classificada${rows.length !== 1 ? 's' : ''}`}
+        subtitle={`${rows.length} dupla${rows.length !== 1 ? 's' : ''} classificada${rows.length !== 1 ? 's' : ''}${useAverage ? ' · classificação pela média qualificatória + final' : ''}`}
         actions={
           <Button variant="outline" size="sm" onClick={exportResults} disabled={rows.length === 0}>
             Exportar Excel

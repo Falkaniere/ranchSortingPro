@@ -2,6 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useState,
 } from 'react';
 import { Competitor } from '../core/models/Competidor';
@@ -14,6 +15,7 @@ import {
   updateCompetition,
 } from '../services/firebase/competitions';
 import { useDebouncedFirestoreSave } from '../hooks/useDebouncedFirestoreSave';
+import { finalScoringOptions, FinalScoringOptions } from '../core/logic/finals';
 
 interface CompetitionContextValue {
   competition: Competition | null;
@@ -28,6 +30,10 @@ interface CompetitionContextValue {
   flushPendingSaves: () => Promise<void>;
   /** Limite de tempo por passada desta prova (segundos). */
   maxPassTimeSeconds: number;
+  /** Opções de classificação da final desta prova (final zerada ou média). */
+  finalScoring: FinalScoringOptions;
+  /** Liga/desliga "contar classificatória para média final". */
+  setFinalIncludesQualifier: (value: boolean) => void;
   loadCompetition: (c: Competition) => void;
   clearCompetition: () => void;
   setCompetitors: (c: Competitor[]) => void;
@@ -101,6 +107,17 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
     [competition?.id, flushNow]
   );
 
+  const setFinalIncludesQualifier = useCallback((value: boolean) => {
+    setCompetition((prev) => (prev ? { ...prev, finalIncludesQualifier: value } : prev));
+    save({ finalIncludesQualifier: value });
+  }, [save]);
+
+  const maxPassTimeSeconds = resolveMaxPassTime(competition);
+  const finalScoring = useMemo(
+    () => finalScoringOptions(competition, maxPassTimeSeconds),
+    [competition?.finalIncludesQualifier, maxPassTimeSeconds] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
   const persistQualifierResults = useCallback((results: PassResult[]) => {
     save({ qualifierResults: results });
   }, [save]);
@@ -120,7 +137,9 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
         isSaving,
         saveError,
         flushPendingSaves: flushPending,
-        maxPassTimeSeconds: resolveMaxPassTime(competition),
+        maxPassTimeSeconds,
+        finalScoring,
+        setFinalIncludesQualifier,
         loadCompetition,
         clearCompetition,
         setCompetitors,

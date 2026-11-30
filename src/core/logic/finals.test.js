@@ -125,7 +125,7 @@ describe('computeTimeToBeat', () => {
 
   it('expõe o resultado da final do líder como alvo a bater', () => {
     // Líder fez 9 bois / 22s na passada da final.
-    const ttb = computeTimeToBeat({ finalCattle: 9, finalTimeSeconds: 22 });
+    const ttb = computeTimeToBeat({ scoreCattle: 9, scoreTimeSeconds: 22 });
     // Para bater: igualar 9 bois em menos de 22s (ou pegar mais bois).
     expect(ttb.cattleToBeat).toBe(9);
     expect(ttb.targetTimeSeconds).toBe(22);
