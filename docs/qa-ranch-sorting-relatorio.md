@@ -81,12 +81,34 @@ Legenda: ✅ corrigido, com teste de regressão · 🟡 mitigado (o app sinaliza
 | B-07 | ✅ | Ver A-05. |
 | B-08 | ✅ | A tela legada formata o tempo e mostra SAT; a SAT também passa a aparecer no Excel e no portal do competidor. |
 
-Testes: `src/qa/qa-ranch-sorting.test.js` (lógica), `src/qa/qa-screens.test.jsx` (telas Qualificatória, Final e Resultados com o `ResultsProvider` real), `src/hooks/useDebouncedFirestoreSave.test.js` (autosave). `App.test.js` e `Qualifiers/index.test.jsx` já falhavam antes desta rodada (sem `.env` do Firebase; teste de carga desatualizado sem `AuthProvider`; ESM do `pdfjs`).
+Testes: `src/qa/qa-ranch-sorting.test.js` (lógica), `src/qa/qa-screens.test.jsx` (telas Qualificatória, Final e Resultados com o `ResultsProvider` real), `src/hooks/useLocalFirstSave.test.js` (salvamento offline-first). `App.test.js` e `Qualifiers/index.test.jsx` já falhavam antes desta rodada (sem `.env` do Firebase; teste de carga desatualizado sem `AuthProvider`; ESM do `pdfjs`).
+
+## Rodada 3 — salvamento offline-first
+
+A correção do A-02 da rodada 2 ainda esperava a confirmação do servidor. Sem internet essa confirmação nunca chega (o Firestore deixa a Promise pendente, sem rejeitar), então:
+
+- o cabeçalho ficava em "Salvando..." para sempre e o aviso de "sem conexão" nunca aparecia;
+- trocar de etapa ("Ir para a Final", "Finalizar") travava.
+
+O salvamento foi refeito em `hooks/useLocalFirstSave.ts`, que substitui o `useDebouncedFirestoreSave`:
+
+1. **Salvo = gravado no aparelho.** A escrita entra no cache persistente do Firestore em milissegundos, sobrevive a recarregar a página e é enviada sozinha quando a conexão volta. O cabeçalho mostra "✓ Sincronizado", "Salvo no aparelho · sincronizando…", "Offline · salvo no aparelho" ou "⚠ Erro ao enviar — tentando de novo".
+2. **Cada passada é gravada em ~300 ms** (antes, 1,5 s). O estado da prova é atualizado na hora.
+3. **A troca de etapa não espera a rede.** Mudar de aba, mudar o status da prova, esconder ou fechar a aba, ou desmontar a tela grava o pendente e segue.
+4. **Recusa do servidor:** o patch é re-tentado com espera crescente (5 s até 60 s), sem sobrescrever campos regravados depois.
+
+Validado com o SDK real do Firestore com a rede desligada: a leitura local devolve o dado em ~7 ms e a confirmação do servidor fica pendente.
+
+Limitações:
+
+- A confirmação de inscrição (transação) e a criação de prova precisam de internet.
+- Se o app for fechado offline, ele precisa ser aberto de novo no mesmo aparelho para enviar os dados.
+- Dois aparelhos lançando passadas na mesma prova continuam em last-write-wins (item 4, pendente).
 
 ## Como rodar
 
 ```bash
-CI=true npx react-app-rewired test --watchAll=false src/qa src/hooks src/core
+CI=true npx react-app-rewired test --watchAll=false src/qa src/hooks src/core src/routes
 ```
 
 Cada achado corrigido tem teste de regressão identificado pelo ID (ex.: `[P-04]`).

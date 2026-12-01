@@ -141,6 +141,12 @@ export async function createCompetition(
   return toCompetition(ref.id, { ...payload, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
 }
 
+/**
+ * Atualiza a prova. Com o cache persistente do Firestore, a escrita vale no
+ * aparelho assim que `updateDoc` é CHAMADO (inclusive offline); a Promise só
+ * resolve quando o servidor confirmar. Não coloque nenhum `await` antes do
+ * `updateDoc` — o salvamento local-first (useLocalFirstSave) depende disso.
+ */
 export async function updateCompetition(
   id: string,
   partial: Partial<CompetitionPayload>

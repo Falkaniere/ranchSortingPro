@@ -1,11 +1,12 @@
 import React, { useEffect } from 'react';
-import { Outlet, useNavigate, useParams, NavLink } from 'react-router-dom';
+import { Outlet, useNavigate, useParams, NavLink, useLocation } from 'react-router-dom';
 import { useCompetition } from '../../context/CompetitionContext';
 import { useResults } from '../../context/ResultContext';
 import { getCompetition, getCompetitionFromServer } from '../../services/firebase/competitions';
 import { Spinner } from '../ui/Spinner';
 import { useAuth } from '../../context/AuthContext';
 import { ResultSyncBridge } from './ResultSyncBridge';
+import { SyncIndicator } from '../ui/SyncIndicator';
 
 const steps = [
   { key: 'registration', label: 'Inscrições', icon: '👥' },
@@ -19,7 +20,14 @@ const steps = [
 
 export function CompetitionLayout() {
   const { id } = useParams<{ id: string }>();
-  const { competition, loadCompetition, isSaving, saveError } = useCompetition();
+  const { competition, loadCompetition, syncStatus, flushPendingSaves } = useCompetition();
+  const location = useLocation();
+
+  // Ao passar entre as etapas, grava no aparelho o que estiver pendente e
+  // dispara o envio ao servidor (sem bloquear a navegação).
+  useEffect(() => {
+    flushPendingSaves().catch(() => undefined);
+  }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
   const { initializeFromCompetition } = useResults();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -145,20 +153,7 @@ export function CompetitionLayout() {
             </span>
           )}
         </div>
-        {isSaving && (
-          <div className="flex items-center gap-1.5 text-saddle-300 text-xs">
-            <Spinner size="sm" className="text-saddle-300" />
-            <span>Salvando...</span>
-          </div>
-        )}
-        {saveError && !isSaving && (
-          <span className="text-hay-300 text-xs font-semibold" role="alert" title="Os dados continuam no aparelho e serão enviados automaticamente quando a conexão voltar. Não feche a aba.">
-            ⚠ Sem conexão — tentando salvar
-          </span>
-        )}
-        {!isSaving && !saveError && !isFinished && (
-          <span className="text-saddle-300 text-xs hidden sm:block">✓ Salvo</span>
-        )}
+        {!isFinished && <SyncIndicator status={syncStatus} />}
       </header>
 
       {/* Step Navigation */}

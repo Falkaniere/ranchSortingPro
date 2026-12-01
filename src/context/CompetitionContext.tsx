@@ -14,7 +14,7 @@ import {
   CompetitionStatus,
   updateCompetition,
 } from '../services/firebase/competitions';
-import { useDebouncedFirestoreSave } from '../hooks/useDebouncedFirestoreSave';
+import { useLocalFirstSave, SyncStatus } from '../hooks/useLocalFirstSave';
 import { finalScoringOptions, FinalScoringOptions } from '../core/logic/finals';
 
 interface CompetitionContextValue {
@@ -23,10 +23,11 @@ interface CompetitionContextValue {
   duos: Duo[];
   numRounds: number;
   finalsCutoff: number;
-  isSaving: boolean;
-  /** Última gravação falhou (ex.: sem internet); re-tentativa automática em andamento. */
-  saveError: boolean;
-  /** Grava agora tudo que estiver pendente (rejeita se falhar). */
+  /** Situação do envio ao servidor (os dados já ficam salvos no aparelho). */
+  syncStatus: SyncStatus;
+  /** Navegador com internet. */
+  isOnline: boolean;
+  /** Grava agora no aparelho tudo que estiver pendente (não espera a rede). */
   flushPendingSaves: () => Promise<void>;
   /** Limite de tempo por passada desta prova (segundos). */
   maxPassTimeSeconds: number;
@@ -54,19 +55,30 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
   const [numRounds, setNumRoundsState] = useState(1);
   const [finalsCutoff, setFinalsCutoffState] = useState(DEFAULT_FINALS_CUTOFF);
 
-  const persist = useCallback(async (id: string, patch: Partial<Competition>) => {
-    await updateCompetition(id, patch);
-    // Só aplica no estado se ainda for a mesma prova (o flush de uma prova
-    // anterior pode terminar depois de trocar de prova).
+  // Local-first: `updateCompetition` grava no cache persistente do Firestore na
+  // hora (vale offline e sobrevive a recarregar) e a Promise só resolve quando o
+  // servidor confirmar — a UI não espera por ela.
+  const write = useCallback(
+    (id: string, patch: Partial<Competition>) => updateCompetition(id, patch),
+    []
+  );
+
+  const { syncStatus, isOnline, save: queueSave, flushNow, flushPending } =
+    useLocalFirstSave<Competition>({ write });
+
+  /** Aplica no estado local na hora e agenda a gravação. */
+  const applyLocal = useCallback((id: string, patch: Partial<Competition>) => {
     setCompetition((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
   }, []);
 
-  const { isSaving, saveError, save: debouncedSave, flushNow, flushPending } =
-    useDebouncedFirestoreSave<Competition>({ persist });
-
   const save = useCallback(
-    (patch: Partial<Competition>) => debouncedSave(competition?.id, patch),
-    [debouncedSave, competition?.id]
+    (patch: Partial<Competition>) => {
+      const id = competition?.id;
+      if (!id) return;
+      applyLocal(id, patch);
+      queueSave(id, patch);
+    },
+    [queueSave, applyLocal, competition?.id]
   );
 
   const loadCompetition = useCallback((c: Competition) => {
@@ -102,13 +114,15 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
   const advanceStatus = useCallback(
     async (next: CompetitionStatus): Promise<void> => {
       if (!competition?.id) return;
+      // Troca de etapa: muda na hora e envia tudo que estiver pendente (sem
+      // esperar a rede — funciona offline e sincroniza em segundo plano).
+      applyLocal(competition.id, { status: next });
       await flushNow(competition.id, { status: next });
     },
-    [competition?.id, flushNow]
+    [competition?.id, flushNow, applyLocal]
   );
 
   const setFinalIncludesQualifier = useCallback((value: boolean) => {
-    setCompetition((prev) => (prev ? { ...prev, finalIncludesQualifier: value } : prev));
     save({ finalIncludesQualifier: value });
   }, [save]);
 
@@ -134,8 +148,8 @@ export function CompetitionProvider({ children }: { children: React.ReactNode })
         duos,
         numRounds,
         finalsCutoff,
-        isSaving,
-        saveError,
+        syncStatus,
+        isOnline,
         flushPendingSaves: flushPending,
         maxPassTimeSeconds,
         finalScoring,
